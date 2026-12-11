@@ -22,6 +22,9 @@ export default {
     let selectedType = null;
     let downloadedJar = null; // {jarPath, version, type}
     let installedJavaPath = null;
+    let javaReq = null; // {minMajor, maxMajor, recommendedMajor}, null = unknown
+    let javaReqSeq = 0;
+    let showAllJava = false;
 
     // ── Profiles card ────────────────────────────────────────────────────
     const profileList = h('div', { class: 'grid' });
@@ -34,7 +37,7 @@ export default {
 
     // ── Server download card ────────────────────────────────────────────
     const typeGrid = h('div', { class: 'type-grid' });
-    const versionSelect = h('select', { class: 'select' }, h('option', { value: '' }, 'Latest'));
+    const versionSelect = h('select', { class: 'select', onchange: refreshJavaRequirement }, h('option', { value: '' }, 'Latest'));
     const dirInput = h('input', {
       class: 'input',
       placeholder: joinPath(state.system?.defaultServerRoot ?? 'C:\\MinecraftServers', 'my-server'),
@@ -87,6 +90,11 @@ export default {
     const javaList = h('div');
     const javaSelect = h('select', { class: 'select', style: { maxWidth: '220px' }, onchange: syncJavaLinuxHint });
     const javaDlBtn = h('button', { class: 'btn', onclick: startJavaDownload }, icon('download'), 'Download');
+    const javaHint = h('div', { class: 'switch-desc', style: { marginTop: '12px' } });
+    const javaShowAll = h('a', {
+      href: '#', style: { marginLeft: '6px' },
+      onclick: e => { e.preventDefault(); showAllJava = !showAllJava; renderJavaChoices(); },
+    });
     const javaCancel = h('button', { class: 'btn sm ghost', style: { display: 'none' }, onclick: () => api.post('/api/setup/cancel/java') }, 'Cancel');
     const javaBar = h('div', { class: 'progress', style: { display: 'none' } }, h('div'));
     const javaMsg = h('span', {}, '');
@@ -113,7 +121,8 @@ export default {
         h('span', { class: 'spacer' }),
         h('button', { class: 'btn sm ghost', onclick: detectJava }, icon('refresh'), 'Re-scan')),
       javaList,
-      h('div', { style: { display: 'flex', gap: '8px', marginTop: '12px', alignItems: 'center' } },
+      javaHint,
+      h('div', { style: { display: 'flex', gap: '8px', marginTop: '8px', alignItems: 'center' } },
         javaSelect, javaDlBtn),
       javaStatus,
       javaLinuxHint);
@@ -246,9 +255,7 @@ export default {
         name: h('input', { class: 'input', value: seed.name }),
         jar: h('input', { class: 'input', value: seed.jarPath, placeholder: joinPath('…', 'paper-1.21.4.jar') }),
         dir: h('input', { class: 'input', value: seed.workingDirectory, placeholder: 'Defaults to the JAR’s folder' }),
-        java: h('select', { class: 'select' },
-          javaInstalls.map(j => h('option', { value: j.executablePath, selected: j.executablePath === seed.javaPath }, j.label)),
-          h('option', { value: '__custom', selected: !javaInstalls.some(j => j.executablePath === seed.javaPath) }, 'Custom path…')),
+        java: h('select', { class: 'select' }), // filled by syncJavaOptions
         javaCustom: h('input', { class: 'input', value: seed.javaPath, placeholder: 'java', style: { marginTop: '6px' } }),
         minRam: h('input', { class: 'input', type: 'number', min: 256, step: 256, value: seed.minRamMb }),
         maxRam: h('input', { class: 'input', type: 'number', min: 512, step: 256, value: seed.maxRamMb }),
@@ -273,8 +280,53 @@ export default {
       javaCustomRow.style.marginTop = '6px';
 
       const syncCustom = () => { javaCustomRow.style.display = f.java.value === '__custom' ? '' : 'none'; };
-      f.java.addEventListener('change', syncCustom);
-      syncCustom();
+      // Offers only the installed runtimes that run this type and version. A runtime the
+      // user picked or already saved stays listed, flagged, so it's never swapped silently.
+      const javaWarn = h('span', { class: 'hint' });
+      let editorReqSeq = 0;
+      let javaTouched = !isNew;
+
+      async function syncJavaOptions() {
+        const seq = ++editorReqSeq;
+        const req = await fetchRequirement(f.type.value || seed.type, f.version.value.trim());
+        if (seq !== editorReqSeq) return;
+
+        // A typed or browsed custom path is a choice too.
+        if (f.javaCustom.value && f.javaCustom.value !== seed.javaPath) javaTouched = true;
+
+        const current = f.java.value || seed.javaPath;
+        const fits = javaInstalls.filter(j => allows(req, j.majorVersion));
+        const kept = javaTouched ? javaInstalls.find(j => j.executablePath === current && !fits.includes(j)) : null;
+
+        let selected;
+        if (!javaTouched) {
+          const best = fits.find(j => j.executablePath === installedJavaPath)
+            ?? fits.find(j => j.majorVersion === req?.recommendedMajor)
+            ?? fits[0];
+          selected = best?.executablePath ?? '__custom';
+        } else {
+          selected = javaInstalls.some(j => j.executablePath === current) ? current : '__custom';
+        }
+
+        f.java.innerHTML = '';
+        for (const j of kept ? [...fits, kept] : fits)
+          f.java.append(h('option', { value: j.executablePath }, j === kept ? `${j.label} — won’t run this version` : j.label));
+        f.java.append(h('option', { value: '__custom' }, 'Custom path…'));
+        f.java.value = selected;
+        // With nothing compatible, don't leave an incompatible path sitting in the custom box.
+        if (!javaTouched && req && !fits.length) f.javaCustom.value = '';
+        syncCustom();
+
+        if (!req) javaWarn.textContent = 'Enter a Minecraft version to filter this list to compatible Java.';
+        else if (kept) javaWarn.textContent = `This server needs ${describeRequirement(req)}.`;
+        else if (!fits.length) javaWarn.textContent = `No installed Java fits. This server needs ${describeRequirement(req)}.`;
+        else javaWarn.textContent = `Showing ${describeRequirement(req)}.`;
+      }
+
+      f.java.addEventListener('change', () => { javaTouched = true; syncCustom(); });
+      f.type.addEventListener('change', syncJavaOptions);
+      f.version.addEventListener('change', syncJavaOptions);
+      syncJavaOptions();
 
       f.jar.addEventListener('change', () => {
         if (!f.dir.value && f.jar.value) f.dir.value = dirname(f.jar.value);
@@ -287,7 +339,7 @@ export default {
           h('div', { class: 'field' }, h('label', {}, 'Type'), f.type)),
         h('div', { class: 'field' }, h('label', {}, 'Working directory'),
           withBrowse(f.dir, { defaultPath: state.system?.defaultServerRoot })),
-        h('div', { class: 'field' }, h('label', {}, 'Java runtime'), f.java, javaCustomRow),
+        h('div', { class: 'field' }, h('label', {}, 'Java runtime'), f.java, javaCustomRow, javaWarn),
         h('div', { class: 'field-row' },
           h('div', { class: 'field' }, h('label', {}, 'Min RAM (MB)'), f.minRam),
           h('div', { class: 'field' }, h('label', {}, 'Max RAM (MB)'), f.maxRam),
@@ -409,10 +461,14 @@ export default {
     async function loadVersions() {
       versionSelect.innerHTML = '';
       versionSelect.append(h('option', { value: '' }, 'Latest'));
-      if (!selectedType?.hasAutoDownload) return;
+      const type = selectedType;
+      refreshJavaRequirement();
+      if (!type?.hasAutoDownload) return;
       try {
-        const versions = await api.get(`/api/setup/server/versions?type=${selectedType.type}`);
+        const versions = await api.get(`/api/setup/server/versions?type=${type.type}`);
+        if (type !== selectedType) return;
         for (const v of versions) versionSelect.append(h('option', { value: v }, v));
+        refreshJavaRequirement();
       } catch (err) { toast(err.message, 'err'); }
     }
 
@@ -439,15 +495,23 @@ export default {
       javaList.innerHTML = '';
       if (!javaInstalls.length) {
         javaList.append(h('div', { class: 'empty-sub', style: { color: 'var(--ink-low)', fontSize: 'var(--t-sm)' } },
-          'No Java runtimes found. Download one below — Minecraft 1.21+ needs Java 21.'));
+          'No Java runtimes found. Download one below.'));
         return;
       }
+      renderJavaList();
+    }
+
+    function renderJavaList() {
+      if (!javaInstalls.length) return;
+      javaList.innerHTML = '';
       for (const j of javaInstalls) {
         javaList.append(h('div', { class: 'switch-row' },
           h('div', {},
             h('div', { class: 'switch-label' }, j.label),
             h('div', { class: 'switch-desc mono' }, j.executablePath)),
-          h('span', { class: 'tag live' }, `Java ${j.majorVersion}`)));
+          allows(javaReq, j.majorVersion)
+            ? h('span', { class: 'tag live' }, `Java ${j.majorVersion}`)
+            : h('span', { class: 'tag warn' }, `Java ${j.majorVersion} · too ${j.majorVersion < javaReq.minMajor ? 'old' : 'new'}`)));
       }
     }
 
@@ -456,10 +520,43 @@ export default {
         const data = await api.get('/api/setup/java/versions');
         javaVersions = data.versions ?? [];
       } catch { javaVersions = []; }
+      renderJavaChoices();
+    }
+
+    async function refreshJavaRequirement() {
+      const seq = ++javaReqSeq;
+      const req = await fetchRequirement(selectedType?.type, targetVersion());
+      if (seq !== javaReqSeq) return;
+      javaReq = req;
+      showAllJava = false; // a new server choice starts filtered again
+      renderJavaList();
+      renderJavaChoices();
+    }
+
+    function renderJavaChoices() {
+      const fits = javaVersions.filter(v => allows(javaReq, v.major));
+      const server = javaReq ? `${selectedType.displayName} ${targetVersion()}` : '';
       javaSelect.innerHTML = '';
-      for (const v of javaVersions)
-        javaSelect.append(h('option', { value: v.major }, v.displayName));
+      for (const v of showAllJava ? javaVersions : fits)
+        javaSelect.append(h('option', { value: v.major },
+          allows(javaReq, v.major) ? v.displayName : `${v.displayName} — not for ${server}`));
+      if (fits.some(v => v.major === javaReq?.recommendedMajor)) javaSelect.value = javaReq.recommendedMajor;
+      // javaCancel is visible only while a download runs; don't re-enable the button under it.
+      javaDlBtn.disabled = !javaSelect.options.length || javaCancel.style.display !== 'none';
+      javaHint.textContent = javaReq
+        ? `${server} runs on ${describeRequirement(javaReq)}.`
+        : 'Showing all Java versions. Not every one runs every server.';
+      // Offered only when the filter is actually hiding something.
+      if (javaReq && fits.length < javaVersions.length) {
+        javaShowAll.textContent = showAllJava ? 'Show compatible only' : 'Show all versions';
+        javaHint.append(javaShowAll);
+      }
       syncJavaLinuxHint();
+    }
+
+    // The download card's version. "Latest" is the first entry, which is what it resolves to.
+    function targetVersion() {
+      return versionSelect.value || versionSelect.options[1]?.value || '';
     }
 
     // Debian/Ubuntu only — matches what this project actually packages and ships.
@@ -544,6 +641,23 @@ export default {
     return () => { offSetup(); offStatus(); offServers(); };
   },
 };
+
+async function fetchRequirement(type, version) {
+  if (!type || !version) return null;
+  try {
+    const query = new URLSearchParams({ type, version });
+    return (await api.get(`/api/setup/java/requirement?${query}`)).requirement;
+  } catch { return null; }
+}
+
+function allows(req, major) {
+  return !req || (major >= req.minMajor && (req.maxMajor == null || major <= req.maxMajor));
+}
+
+function describeRequirement(req) {
+  if (req.maxMajor == null) return `Java ${req.minMajor} or newer`;
+  return req.minMajor === req.maxMajor ? `Java ${req.minMajor}` : `Java ${req.minMajor} to ${req.maxMajor}`;
+}
 
 function dirname(path) {
   const i = Math.max(path.lastIndexOf('\\'), path.lastIndexOf('/'));
