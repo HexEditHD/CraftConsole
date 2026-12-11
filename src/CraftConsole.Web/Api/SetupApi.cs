@@ -102,6 +102,11 @@ public static class SetupApi
             Results.Json(new { Versions = await setup.FetchJavaVersionsAsync(ct) }, Json.Options))
             .RequireRole(Role.Admin);
 
+        // A null requirement means the version couldn't be interpreted.
+        app.MapGet("/api/setup/java/requirement", (ServerType type, string? version) =>
+            Results.Json(new { Requirement = JavaCompatibility.For(type, version) }, Json.Options))
+            .RequireRole(Role.Admin);
+
         app.MapPost("/api/setup/java/download", (JavaDownloadRequest req, SetupService setup) =>
             setup.StartJavaDownload(req.Major)
                 ? Results.Accepted()

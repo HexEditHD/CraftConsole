@@ -141,10 +141,17 @@ public sealed class SetupService
     {
         Publish("server", "installing", 0.9, $"Installing NeoForge {version} (this can take a minute)…");
 
+        var requirement = JavaCompatibility.For(ServerType.NeoForge, version);
         var installs = await JavaInstallationDetector.DetectAsync(ct);
-        var java = installs.OrderByDescending(j => j.MajorVersion).FirstOrDefault()
+        var java = installs
+                .Where(j => requirement?.Allows(j.MajorVersion) ?? true)
+                .OrderByDescending(j => j.MajorVersion)
+                .FirstOrDefault()
             ?? throw new InvalidOperationException(
-                "No Java runtime was found. Detect or download one on this page, then download NeoForge again.");
+                (requirement is null
+                    ? "No Java runtime was found. "
+                    : $"NeoForge {version} needs Java {requirement.RecommendedMajor}, which wasn't found. ")
+                + "Detect or download one on this page, then download NeoForge again.");
 
         await NeoForgeInstaller.RunAsync(java.ExecutablePath, jarPath, version, ct);
     }
@@ -179,7 +186,7 @@ public sealed class SetupService
 
                 if (OperatingSystem.IsWindows())
                 {
-                    await InstallOnWindowsAsync(destPath, fileName, cts.Token);
+                    await InstallOnWindowsAsync(destPath, fileName, major, cts.Token);
                 }
                 else
                 {
@@ -209,7 +216,7 @@ public sealed class SetupService
     /// even a declined prompt or a failed install isn't a failure of *this* operation, just one
     /// that leaves the file for the user to run by hand (message says so either way).
     /// </summary>
-    private async Task InstallOnWindowsAsync(string msiPath, string fileName, CancellationToken ct)
+    private async Task InstallOnWindowsAsync(string msiPath, string fileName, int major, CancellationToken ct)
     {
         Publish("java", "installing", 0, "Installing…");
         var result = await JavaInstallRunner.InstallWindowsAsync(msiPath, ct);
@@ -218,8 +225,9 @@ public sealed class SetupService
         {
             case JavaInstallOutcome.Succeeded:
                 var installs = await JavaInstallationDetector.DetectAsync(ct);
-                var newest = installs.OrderByDescending(i => i.MajorVersion).FirstOrDefault();
-                Publish("java", "done", 1, "Java installed.", new { Path = msiPath, JavaPath = newest?.ExecutablePath });
+                // The version just installed, which isn't necessarily the newest on the machine.
+                var installed = installs.FirstOrDefault(i => i.MajorVersion == major);
+                Publish("java", "done", 1, "Java installed.", new { Path = msiPath, JavaPath = installed?.ExecutablePath });
                 break;
 
             case JavaInstallOutcome.UserCancelledElevation:
