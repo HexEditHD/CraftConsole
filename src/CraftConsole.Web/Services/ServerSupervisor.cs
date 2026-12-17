@@ -522,13 +522,23 @@ public sealed partial class ServerSupervisor : IAsyncDisposable
         catch { /* network unavailable — location stays unknown */ }
     }
 
-    private static bool IsPrivateAddress(string ip)
-        => ip is "127.0.0.1" or "::1" or "0:0:0:0:0:0:0:1"
-           || ip.StartsWith("192.168.") || ip.StartsWith("10.")
-           || ip.StartsWith("172.16.") || ip.StartsWith("172.17.")
-           || ip.StartsWith("172.18.") || ip.StartsWith("172.19.")
-           || ip.StartsWith("172.2") || ip.StartsWith("172.30.") || ip.StartsWith("172.31.")
-           || ip.StartsWith("fe80:") || ip.StartsWith("fd");
+    internal static bool IsPrivateAddress(string ip)
+    {
+        if (!System.Net.IPAddress.TryParse(ip, out var addr)) return false;
+        if (addr.IsIPv4MappedToIPv6) addr = addr.MapToIPv4();
+
+        var b = addr.GetAddressBytes();
+        if (b.Length == 4)
+            return b[0] is 127 or 10
+                || (b[0] == 172 && b[1] is >= 16 and <= 31)
+                || (b[0] == 192 && b[1] == 168)
+                || (b[0] == 169 && b[1] == 254)
+                || (b[0] == 100 && b[1] is >= 64 and <= 127);   // CGNAT 100.64/10
+
+        return System.Net.IPAddress.IsLoopback(addr)
+            || (b[0] == 0xfe && (b[1] & 0xc0) == 0x80)           // fe80::/10 link-local
+            || (b[0] & 0xfe) == 0xfc;                            // fc00::/7 unique-local
+    }
 
     // ── Server construction ─────────────────────────────────────────────────
 
