@@ -18,4 +18,7 @@ public class ScheduledTask
     public TaskActionType ActionType { get; set; } = TaskActionType.SendCommand;
     public string ActionValue { get; set; } = string.Empty;
     public bool IsEnabled { get; set; } = true;
+
+    // Weekdays a TimeCron task runs on; empty means every day.
+    public List<DayOfWeek> DaysOfWeek { get; set; } = [];
 }

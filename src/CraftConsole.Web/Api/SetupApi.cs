@@ -33,7 +33,7 @@ public static class SetupApi
                 {
                     p.Id, p.Name, p.Mode,
                     p.JarPath, p.WorkingDirectory, p.JavaPath, p.MinRamMb, p.MaxRamMb,
-                    p.MinecraftVersion, p.JvmArguments, p.Type,
+                    p.MinecraftVersion, p.JvmArguments, p.Type, p.AutoRestartOnCrash,
                     p.RconHost, p.RconPort,
                     HasRconPassword = hasPassword,
                 });

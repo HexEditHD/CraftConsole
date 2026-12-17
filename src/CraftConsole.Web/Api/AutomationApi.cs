@@ -43,6 +43,10 @@ public static class AutomationApi
             {
                 return Results.BadRequest(new { ex.Message });
             }
+            catch (BackupService.BackupAlreadyRunningException ex)
+            {
+                return Results.Conflict(new { ex.Message });
+            }
         }).RequireRole(Role.Operator);
 
         app.MapGet("/api/backups/{id:guid}/archives", async (Guid id, BackupService backups) =>

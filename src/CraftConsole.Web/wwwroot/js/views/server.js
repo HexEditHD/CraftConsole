@@ -261,6 +261,10 @@ export default {
         maxRam: h('input', { class: 'input', type: 'number', min: 512, step: 256, value: seed.maxRamMb }),
         version: h('input', { class: 'input', value: seed.minecraftVersion, placeholder: 'e.g. 1.21.4' }),
         jvm: h('input', { class: 'input', value: seed.jvmArguments, placeholder: '-XX:+UseG1GC …' }),
+        autoRestart: h('input', {
+          type: 'checkbox', role: 'switch', checked: seed.autoRestartOnCrash === true,
+          'aria-label': 'Restart automatically after a crash',
+        }),
         type: h('select', { class: 'select' },
           serverTypes.map(t => h('option', { value: t.type, selected: t.type === seed.type }, t.displayName))),
         rconHost: h('input', { class: 'input', value: seed.rconHost ?? '', placeholder: '127.0.0.1' }),
@@ -344,7 +348,12 @@ export default {
           h('div', { class: 'field' }, h('label', {}, 'Min RAM (MB)'), f.minRam),
           h('div', { class: 'field' }, h('label', {}, 'Max RAM (MB)'), f.maxRam),
           h('div', { class: 'field' }, h('label', {}, 'Minecraft version'), f.version)),
-        h('div', { class: 'field' }, h('label', {}, 'Extra JVM arguments'), f.jvm));
+        h('div', { class: 'field' }, h('label', {}, 'Extra JVM arguments'), f.jvm),
+        h('div', { class: 'field' },
+          h('label', {}, 'Restart automatically after a crash'),
+          h('label', { class: 'switch' }, f.autoRestart, h('span', { class: 'track' })),
+          h('span', { class: 'hint' },
+            'Only applies once the server has fully started — a server that fails to boot is not retried. Retries after 10 s, then 30 s; gives up after 3 crashes in 10 minutes.')));
 
       const rconFields = h('div', {},
         h('div', { class: 'field-row' },
@@ -394,6 +403,7 @@ export default {
                 minecraftVersion: f.version.value.trim(),
                 jvmArguments: f.jvm.value.trim(),
                 type: f.type.value,
+                autoRestartOnCrash: mode === 'Managed' && f.autoRestart.checked,
                 rconHost: f.rconHost.value.trim(),
                 rconPort: parseInt(f.rconPort.value, 10) || 25575,
               };
