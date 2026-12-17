@@ -324,6 +324,135 @@ public class SchedulerServiceTests : IDisposable
         await _scheduler.StopAsync(CancellationToken.None);
     }
 
+    // ── Days of week ──────────────────────────────────────────────────────
+
+    [Fact]
+    public async Task A_daily_task_only_fires_on_its_selected_days()
+    {
+        var (names, subscription) = ObserveRuns();
+        using var _ = subscription;
+
+        // 2026-01-01 is a Thursday.
+        _time.SetUtcNow(new DateTimeOffset(2026, 1, 1, 4, 29, 50, TimeSpan.Zero));
+        var target = _time.GetLocalNow().AddSeconds(20).ToString("HH:mm");
+        var thursday = _time.GetLocalNow().DayOfWeek;
+        var other = (DayOfWeek)(((int)thursday + 1) % 7);
+
+        ScheduledTask Daily(string name, params DayOfWeek[] days) => new()
+        {
+            Name = name,
+            TriggerType = TriggerType.TimeCron,
+            TriggerValue = target,
+            ActionType = TaskActionType.BroadcastMessage,
+            ActionValue = "hi",
+            IsEnabled = true,
+            DaysOfWeek = [.. days],
+        };
+
+        await _scheduler.AddAsync(Daily("Today", thursday));
+        await _scheduler.AddAsync(Daily("OtherDay", other));
+        await _scheduler.AddAsync(Daily("EveryDay"));
+        await StartLoopAsync();
+
+        await AdvanceAsync(40);
+
+        var fired = await WaitForRunsAsync(names, 2);
+        await Task.Delay(300);
+        lock (names) fired = [.. names];
+        Assert.Contains("Today", fired);
+        Assert.Contains("EveryDay", fired);
+        Assert.DoesNotContain("OtherDay", fired);
+        await _scheduler.StopAsync(CancellationToken.None);
+    }
+
+    // ── {player} placeholder ──────────────────────────────────────────────
+
+    private async Task<bool> ConsoleHasAsync(string line, int timeoutMs = 3000)
+    {
+        var deadline = DateTime.UtcNow.AddMilliseconds(timeoutMs);
+        while (DateTime.UtcNow < deadline)
+        {
+            if (_supervisor.ConsoleSnapshot().Any(e => e.Message == line)) return true;
+            await Task.Delay(20);
+        }
+        return false;
+    }
+
+    [Fact]
+    public async Task Player_placeholder_is_replaced_with_the_joining_players_name()
+    {
+        await _scheduler.AddAsync(new ScheduledTask
+        {
+            Name = "Welcome",
+            TriggerType = TriggerType.PlayerJoin,
+            ActionType = TaskActionType.BroadcastMessage,
+            ActionValue = "Welcome, {player}!",
+            IsEnabled = true,
+        });
+
+        _supervisor.SimulateOutput("[12:00:15] [Server thread/INFO]: Steve joined the game");
+
+        Assert.True(await ConsoleHasAsync("> say Welcome, Steve!"));
+    }
+
+    [Fact]
+    public async Task Player_placeholder_is_left_alone_for_non_join_runs()
+    {
+        var task = await _scheduler.AddAsync(new ScheduledTask
+        {
+            Name = "Manual",
+            TriggerType = TriggerType.PlayerJoin,
+            ActionType = TaskActionType.SendCommand,
+            ActionValue = "say {player}",
+            IsEnabled = true,
+        });
+
+        await _scheduler.RunNowAsync(task.Id);
+
+        Assert.True(await ConsoleHasAsync("> say {player}"));
+    }
+
+    // ── Restart countdown ─────────────────────────────────────────────────
+
+    [Fact]
+    public async Task A_restart_with_a_warning_broadcasts_each_countdown_milestone()
+    {
+        var task = await _scheduler.AddAsync(new ScheduledTask
+        {
+            Name = "Restart",
+            TriggerType = TriggerType.TimeCron,
+            TriggerValue = "04:00",
+            ActionType = TaskActionType.RestartServer,
+            ActionValue = "12",
+            IsEnabled = true,
+        });
+
+        await _scheduler.RunNowAsync(task.Id);
+        await Task.Delay(100);
+
+        // Nothing is said until the first mark (10s) is reached, 2s in.
+        Assert.DoesNotContain(_supervisor.ConsoleSnapshot(), e => e.Message.StartsWith("> say"));
+
+        for (var i = 0; i < 12; i++)
+        {
+            _time.Advance(TimeSpan.FromSeconds(1));
+            await Task.Delay(40);
+        }
+
+        var said = _supervisor.ConsoleSnapshot()
+            .Select(e => e.Message).Where(m => m.StartsWith("> say")).ToList();
+        Assert.Equal(
+            [
+                "> say Server restarting in 10 seconds",
+                "> say Server restarting in 5 seconds",
+                "> say Server restarting in 4 seconds",
+                "> say Server restarting in 3 seconds",
+                "> say Server restarting in 2 seconds",
+                "> say Server restarting in 1 second",
+            ],
+            said);
+    }
+
     // ── Game-event triggers ───────────────────────────────────────────────
 
     [Fact]

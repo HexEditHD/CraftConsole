@@ -14,14 +14,22 @@ const TRIGGERS = [
 const ACTIONS = [
   ['SendCommand', 'Run command', 'Console command, e.g. save-all'],
   ['BroadcastMessage', 'Broadcast message', 'Message shown to all players'],
-  ['RestartServer', 'Restart server', ''],
+  ['RestartServer', 'Restart server', 'Warn players this many seconds before (0–3600, optional)'],
   ['RunBackup', 'Run backup job', ''],
 ];
+
+const DAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
 
 function triggerLabel(task) {
   switch (task.triggerType) {
     case 'Interval': return `every ${task.triggerValue}s`;
-    case 'TimeCron': return `daily at ${task.triggerValue}`;
+    case 'TimeCron': {
+      const days = task.daysOfWeek ?? [];
+      // Empty or all seven means every day.
+      if (!days.length || days.length === 7) return `daily at ${task.triggerValue}`;
+      const names = DAYS.filter(d => days.includes(d)).map(d => d.slice(0, 3));
+      return `${names.join('/')} at ${task.triggerValue}`;
+    }
     case 'PlayerJoin': return 'on player join';
     case 'ServerReady': return 'on server ready';
     default: return task.triggerType;
@@ -32,7 +40,7 @@ function actionLabel(task, backupJobs = []) {
   switch (task.actionType) {
     case 'SendCommand': return `/${task.actionValue}`;
     case 'BroadcastMessage': return `say “${task.actionValue}”`;
-    case 'RestartServer': return 'restart server';
+    case 'RestartServer': return task.actionValue ? `restart server (${task.actionValue}s warning)` : 'restart server';
     case 'RunBackup': {
       const job = backupJobs.find(j => j.id === task.actionValue);
       return job ? `run backup “${job.name}”` : 'run backup (job no longer exists)';
@@ -64,12 +72,28 @@ export default {
   render(el) {
     let tasks = [];
     let backupJobs = [];
+    let scope = 'this'; // 'this' = current server only, 'all' = every server
+
+    // A task saved without a server follows the active one (see SchedulerService).
+    const taskServerId = task => task.serverId ?? state.currentServerId;
+    const serverName = task => {
+      const id = taskServerId(task);
+      return state.servers.find(s => s.id === id)?.name ?? 'unknown server';
+    };
+
+    const scopeSelect = h('select', {
+      class: 'select', 'aria-label': 'Show tasks for',
+      onchange: e => { scope = e.target.value; build(); },
+    },
+      h('option', { value: 'this' }, 'This server'),
+      h('option', { value: 'all' }, 'All servers'));
 
     const list = h('div');
     el.append(
       h('div', { class: 'view-head' },
         h('span', { class: 'sub' }, 'Tasks fire while the panel is running; command actions need a running server.'),
         h('span', { class: 'spacer' }),
+        scopeSelect,
         h('button', { class: 'btn sm primary', onclick: () => openEditor(null) }, icon('plus'), 'New task')),
       list);
 
@@ -83,19 +107,22 @@ export default {
 
     function build() {
       list.innerHTML = '';
-      if (!tasks.length) {
+      const shown = scope === 'all' ? tasks : tasks.filter(t => taskServerId(t) === state.currentServerId);
+      if (!shown.length) {
         list.append(h('div', { class: 'card' }, h('div', { class: 'empty' },
           icon('clock'),
-          h('div', { class: 'empty-title' }, 'No scheduled tasks'),
-          h('div', { class: 'empty-sub' }, 'Automate saves, broadcasts, and restarts — on an interval, at a set time, or on game events.'))));
+          h('div', { class: 'empty-title' }, tasks.length ? 'No tasks for this server' : 'No scheduled tasks'),
+          h('div', { class: 'empty-sub' }, tasks.length
+            ? 'Switch the filter to “All servers” to see tasks on other servers.'
+            : 'Automate saves, broadcasts, and restarts — on an interval, at a set time, or on game events.'))));
         return;
       }
 
       list.append(h('div', { class: 'table-wrap' }, h('table', { class: 'table' },
         h('thead', {}, h('tr', {},
           h('th', { style: { width: '46px' } }, 'On'),
-          h('th', {}, 'Task'), h('th', {}, 'Trigger'), h('th', {}, 'Action'), h('th', {}))),
-        h('tbody', {}, tasks.map(task => {
+          h('th', {}, 'Task'), h('th', {}, 'Server'), h('th', {}, 'Trigger'), h('th', {}, 'Action'), h('th', {}))),
+        h('tbody', {}, shown.map(task => {
           const triggerWarn = unsupportedReason(task.triggerType, 'trigger');
           const actionWarn = unsupportedReason(task.actionType, 'action');
           return h('tr', { style: task.isEnabled ? null : { opacity: .55 } },
@@ -110,6 +137,7 @@ export default {
                 h('span', { class: 'track' }))),
             h('td', { style: { fontWeight: 600 } }, task.name,
               task.isEnabled ? null : h('span', { class: 'tag warn', style: { marginLeft: '6px' } }, 'Disabled')),
+            h('td', { class: 'small' }, serverName(task)),
             h('td', {}, h('span', { class: 'tag' }, triggerLabel(task)),
               triggerWarn ? h('span', { class: 'tag warn', style: { marginLeft: '6px' }, title: triggerWarn }, '!') : null),
             h('td', { class: 'mono small dim' }, actionLabel(task, backupJobs),
@@ -158,7 +186,28 @@ export default {
                 value: j.id, selected: task?.actionType === 'RunBackup' && task?.actionValue === j.id,
               }, j.name))
             : h('option', { value: '', disabled: true }, 'No backup jobs exist yet — create one in Backups first')),
+        server: h('select', { class: 'select' },
+          state.servers.map(s => h('option', {
+            value: s.id, selected: s.id === (task ? taskServerId(task) : state.currentServerId),
+          }, s.name))),
       };
+
+      // Day chips for daily tasks; none selected means every day.
+      const pickedDays = new Set(task?.daysOfWeek ?? []);
+      const dayRow = h('div', { class: 'quick-chips', style: { marginTop: '6px' } },
+        DAYS.map(d => {
+          const chip = h('button', {
+            type: 'button', class: 'btn sm', 'aria-pressed': String(pickedDays.has(d)),
+            onclick: () => {
+              if (pickedDays.has(d)) pickedDays.delete(d); else pickedDays.add(d);
+              chip.classList.toggle('primary', pickedDays.has(d));
+              chip.setAttribute('aria-pressed', String(pickedDays.has(d)));
+            },
+          }, d.slice(0, 3));
+          chip.classList.toggle('primary', pickedDays.has(d));
+          return chip;
+        }));
+      const dayHint = h('span', { class: 'hint' }, 'Days to run on — none selected means every day.');
       const triggerHint = h('span', { class: 'hint' });
       const actionHint = h('span', { class: 'hint' });
 
@@ -168,7 +217,13 @@ export default {
         const isBackup = f.actionType.value === 'RunBackup';
         triggerHint.textContent = unsupportedReason(f.triggerType.value, 'trigger') ?? trig?.[2] ?? '';
         f.triggerValue.style.display = trig?.[2] ? '' : 'none';
-        actionHint.textContent = unsupportedReason(f.actionType.value, 'action') ?? act?.[2] ?? '';
+        const isCron = f.triggerType.value === 'TimeCron';
+        dayRow.style.display = isCron ? '' : 'none';
+        dayHint.style.display = isCron ? '' : 'none';
+        let actHint = unsupportedReason(f.actionType.value, 'action') ?? act?.[2] ?? '';
+        if (f.triggerType.value === 'PlayerJoin' && ['SendCommand', 'BroadcastMessage'].includes(f.actionType.value))
+          actHint += ' Use {player} for the joining player’s name.';
+        actionHint.textContent = actHint;
         f.actionValue.style.display = !isBackup && act?.[2] ? '' : 'none';
         f.backupJob.style.display = isBackup ? '' : 'none';
       };
@@ -180,7 +235,8 @@ export default {
         title: isNew ? 'New scheduled task' : `Edit “${task.name}”`,
         body: h('div', {},
           h('div', { class: 'field' }, h('label', {}, 'Name'), f.name),
-          h('div', { class: 'field' }, h('label', {}, 'Trigger'), f.triggerType, f.triggerValue, triggerHint),
+          h('div', { class: 'field' }, h('label', {}, 'Server'), f.server),
+          h('div', { class: 'field' }, h('label', {}, 'Trigger'), f.triggerType, f.triggerValue, triggerHint, dayRow, dayHint),
           h('div', { class: 'field' }, h('label', {}, 'Action'), f.actionType, f.actionValue, f.backupJob, actionHint)),
         actions: [
           { label: 'Cancel', kind: 'ghost' },
@@ -197,8 +253,17 @@ export default {
                 toast('Choose a backup job to run.', 'err');
                 return false;
               }
+              if (f.actionType.value === 'RestartServer' && f.actionValue.value.trim()) {
+                const warn = Number(f.actionValue.value);
+                if (!Number.isInteger(warn) || warn < 0 || warn > 3600) {
+                  toast('The restart warning must be 0–3600 seconds.', 'err');
+                  return false;
+                }
+              }
               const body = {
                 name: f.name.value.trim(),
+                serverId: f.server.value || null,
+                daysOfWeek: f.triggerType.value === 'TimeCron' ? DAYS.filter(d => pickedDays.has(d)) : [],
                 triggerType: f.triggerType.value,
                 triggerValue: f.triggerValue.value.trim(),
                 actionType: f.actionType.value,
@@ -219,6 +284,7 @@ export default {
       on('task-ran', evt => toast(`Task “${evt.name}” executed`)),
       on('task-failed', evt => toast(`Task “${evt.name}” failed: ${evt.message}`, 'err')),
       on('store:status', () => build()),
+      on('store:switched', () => build()),
     ];
 
     load();

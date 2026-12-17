@@ -45,6 +45,12 @@ public static class AutomationValidator
             && !(Guid.TryParse(task.ActionValue, out var jobId) && backupJobIds.Contains(jobId)))
             return "Choose an existing backup job for this task.";
 
+        // ActionValue of a restart is the optional "warn players N seconds before".
+        if (task.ActionType == TaskActionType.RestartServer
+            && !string.IsNullOrWhiteSpace(task.ActionValue)
+            && !(int.TryParse(task.ActionValue.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out var warn) && warn <= 3600))
+            return "The restart warning must be a whole number of seconds from 0 to 3600.";
+
         return null;
     }
 
@@ -59,6 +65,8 @@ public static class AutomationValidator
             return "Add at least one source folder to back up.";
         if (string.IsNullOrWhiteSpace(job.DestinationPath))
             return "A backup job needs a destination folder.";
+        if (job.KeepLast is < 0)
+            return "Keep-last must be 0 (keep all) or a positive number.";
         return null;
     }
 }

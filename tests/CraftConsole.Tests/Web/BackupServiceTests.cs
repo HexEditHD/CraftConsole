@@ -92,6 +92,160 @@ public class BackupServiceTests : IDisposable
         Assert.False((await _backups.SnapshotAsync())[0].IsEnabled);
     }
 
+    // ── Retention, partial files, locked files ────────────────────────────
+
+    private void SeedOldArchives(string name, int count)
+    {
+        Directory.CreateDirectory(DestDir);
+        for (var i = 0; i < count; i++)
+        {
+            var path = Path.Combine(DestDir, $"{name}_old{i}.zip");
+            File.WriteAllText(path, "x");
+            // Older index = older file, all well before the run about to happen.
+            File.SetLastWriteTimeUtc(path, DateTime.UtcNow.AddDays(-(count - i)));
+        }
+    }
+
+    [Fact]
+    public async Task KeepLast_prunes_the_oldest_archives_after_a_successful_run()
+    {
+        SeedSource();
+        SeedOldArchives("World", 4);
+        var job = NewJob();
+        job.KeepLast = 3;
+        var added = await _backups.AddAsync(job);
+
+        Assert.True(await _backups.RunAsync(added.Id));
+
+        var names = Directory.GetFiles(DestDir, "World_*.zip").Select(Path.GetFileName).ToList();
+        Assert.Equal(3, names.Count);
+        // The two oldest seeded archives are gone; the two newest seeded ones and the fresh one stay.
+        Assert.DoesNotContain("World_old0.zip", names);
+        Assert.DoesNotContain("World_old1.zip", names);
+        Assert.Contains("World_old3.zip", names);
+        Assert.Contains("World_old2.zip", names);
+    }
+
+    [Fact]
+    public async Task Without_KeepLast_every_archive_is_kept()
+    {
+        SeedSource();
+        SeedOldArchives("World", 4);
+        var added = await _backups.AddAsync(NewJob());
+
+        Assert.True(await _backups.RunAsync(added.Id));
+
+        Assert.Equal(5, Directory.GetFiles(DestDir, "World_*.zip").Length);
+    }
+
+    [Fact]
+    public async Task A_successful_run_leaves_no_partial_file()
+    {
+        SeedSource();
+        var added = await _backups.AddAsync(NewJob());
+
+        Assert.True(await _backups.RunAsync(added.Id));
+
+        Assert.Single(Directory.GetFiles(DestDir, "*.zip"));
+        Assert.Empty(Directory.GetFiles(DestDir, "*.partial"));
+    }
+
+    [Fact]
+    public async Task A_failed_run_removes_its_partial_file_and_keeps_no_zip()
+    {
+        SeedSource();
+        Directory.CreateDirectory(DestDir);
+        // Occupy the final archive name (this second and the next two) with a
+        // directory, so the closing rename fails after the partial was written.
+        for (var s = 0; s < 3; s++)
+            Directory.CreateDirectory(Path.Combine(
+                DestDir, $"World_{DateTimeOffset.Now.AddSeconds(s):yyyy-MM-dd_HH-mm-ss}.zip"));
+        var added = await _backups.AddAsync(NewJob());
+
+        Assert.True(await _backups.RunAsync(added.Id));
+
+        Assert.Empty(Directory.GetFiles(DestDir, "*.partial"));
+        Assert.Empty(Directory.GetFiles(DestDir, "*.zip"));
+    }
+
+    [Fact]
+    public async Task A_second_concurrent_run_of_the_same_job_is_rejected()
+    {
+        SeedSource();
+        // Enough data that the first run is still going when the second starts.
+        File.WriteAllBytes(Path.Combine(SourceDir, "world", "big.bin"), new byte[64 * 1024 * 1024]);
+        var job = NewJob();
+        job.Compression = CompressionLevel.Optimal;
+        var added = await _backups.AddAsync(job);
+
+        var first = _backups.RunAsync(added.Id);
+        await Assert.ThrowsAsync<BackupService.BackupAlreadyRunningException>(
+            () => _backups.RunAsync(added.Id));
+        await first;
+
+        // Once finished, the job can run again.
+        Assert.True(await _backups.RunAsync(added.Id));
+    }
+
+    [Fact]
+    public async Task A_file_the_OS_will_not_release_is_skipped_not_fatal()
+    {
+        // Share-mode locking is a Windows behaviour; elsewhere an open file is
+        // still readable.
+        if (!OperatingSystem.IsWindows()) return;
+
+        SeedSource();
+        var locked = Path.Combine(SourceDir, "world", "locked.dat");
+        File.WriteAllText(locked, "held open");
+        var added = await _backups.AddAsync(NewJob());
+
+        var (reader, subscription) = _broker.Subscribe();
+        using var _ = subscription;
+
+        using (new FileStream(locked, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+            Assert.True(await _backups.RunAsync(added.Id));
+
+        var archive = Directory.GetFiles(DestDir, "*.zip").Single();
+        using var zip = ZipFile.OpenRead(archive);
+        var entries = zip.Entries.Select(e => e.FullName).ToList();
+        Assert.Contains("world/level.dat", entries);
+        Assert.DoesNotContain("world/locked.dat", entries);
+
+        string? done = null;
+        while (reader.TryRead(out var payload))
+            if (payload.Event == "backup-run" && payload.Json.Contains("\"done\"")) done = payload.Json;
+        Assert.NotNull(done);
+        Assert.Contains("world/locked.dat", done);
+    }
+
+    [Fact]
+    public async Task session_lock_is_left_out_of_the_archive()
+    {
+        SeedSource();
+        File.WriteAllText(Path.Combine(SourceDir, "world", "session.lock"), "lock");
+        var added = await _backups.AddAsync(NewJob());
+
+        Assert.True(await _backups.RunAsync(added.Id));
+
+        using var zip = ZipFile.OpenRead(Directory.GetFiles(DestDir, "*.zip").Single());
+        Assert.DoesNotContain(zip.Entries, e => e.Name == "session.lock");
+    }
+
+    [Fact]
+    public async Task Update_persists_server_and_retention()
+    {
+        var job = await _backups.AddAsync(NewJob());
+        var updated = NewJob();
+        updated.ServerId = Guid.NewGuid();
+        updated.KeepLast = 5;
+
+        await _backups.UpdateAsync(job.Id, updated);
+
+        var stored = (await _backups.SnapshotAsync())[0];
+        Assert.Equal(updated.ServerId, stored.ServerId);
+        Assert.Equal(5, stored.KeepLast);
+    }
+
     // ── Running a backup ──────────────────────────────────────────────────
 
     [Fact]

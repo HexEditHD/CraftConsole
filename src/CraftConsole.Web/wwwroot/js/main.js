@@ -252,6 +252,10 @@ function buildSignOut() {
   on('store:conn', syncConn);
   on('store:servers', () => serverSwitch?.sync());
   on('store:switched', onServerSwitched);
+  on('auto-restart', evt => {
+    const name = state.servers.find(s => s.id === evt.serverId)?.name ?? 'Server';
+    toast(`${name} crashed — restarting in ${evt.delaySeconds}s (attempt ${evt.attempt})`, 'err');
+  });
 
   connectSse();
 

@@ -61,6 +61,9 @@ export default {
             h('div', { class: 'meta' },
               `${job.sourcePaths.length} source${job.sourcePaths.length === 1 ? '' : 's'} → ${job.destinationPath}`),
             h('div', { class: 'meta dimmer' },
+              `Server: ${job.serverId ? (state.servers.find(s => s.id === job.serverId)?.name ?? 'unknown server') : 'none'}`
+              + (job.keepLast > 0 ? ` · keeps last ${job.keepLast}` : '')),
+            h('div', { class: 'meta dimmer' },
               job.lastRun ? `Last run ${timeAgo(job.lastRun)}` : 'Never run')),
           h('div', { class: 'actions' },
             h('button', {
@@ -191,6 +194,16 @@ export default {
         compression: h('select', { class: 'select' },
           ['Optimal', 'Fastest', 'NoCompression'].map(c =>
             h('option', { value: c, selected: (job?.compression ?? 'Optimal') === c }, c))),
+        // New jobs default to the current server; an existing job keeps whatever it had.
+        server: h('select', { class: 'select' },
+          h('option', { value: '' }, 'None — don’t pause saving'),
+          state.servers.map(s => h('option', {
+            value: s.id, selected: s.id === (isNew ? state.currentServerId : job.serverId),
+          }, s.name))),
+        keepLast: h('input', {
+          class: 'input', type: 'number', min: 0, step: 1, placeholder: 'All',
+          value: job?.keepLast ?? '',
+        }),
       };
 
       modal({
@@ -204,7 +217,12 @@ export default {
             h('span', { class: 'hint' }, 'One path per line. Folders are zipped recursively.')),
           h('div', { class: 'field' }, h('label', {}, 'Destination folder'),
             withBrowse(f.dest, { defaultPath: state.system?.defaultBackupRoot })),
-          h('div', { class: 'field' }, h('label', {}, 'Compression'), f.compression)),
+          h('div', { class: 'field' }, h('label', {}, 'Compression'), f.compression),
+          h('div', { class: 'field' }, h('label', {}, 'Server'), f.server,
+            h('span', { class: 'hint' },
+              'While this server is running, saving is paused (save-off / save-all flush) for the duration of the backup, then resumed.')),
+          h('div', { class: 'field' }, h('label', {}, 'Keep last N archives'), f.keepLast,
+            h('span', { class: 'hint' }, 'After each successful run, older archives of this job beyond N are deleted. Leave empty to keep all.'))),
         actions: [
           { label: 'Cancel', kind: 'ghost' },
           {
@@ -223,6 +241,8 @@ export default {
                 compression: f.compression.value,
                 // Omitting it would reset a disabled job to enabled (the server default).
                 isEnabled: job?.isEnabled ?? true,
+                serverId: f.server.value || null,
+                keepLast: parseInt(f.keepLast.value, 10) > 0 ? parseInt(f.keepLast.value, 10) : null,
               };
               const req = isNew ? api.post('/api/backups', body) : api.put(`/api/backups/${job.id}`, body);
               return req.then(() => { toast(isNew ? 'Job created' : 'Job saved'); load(); })
@@ -238,7 +258,9 @@ export default {
       on('backup-run', evt => {
         if (evt.phase === 'done') {
           running.delete(evt.id);
-          toast(`Backup “${evt.name}” finished`);
+          if (evt.skipped?.length)
+            toast(`Backup “${evt.name}” finished, but ${evt.skipped.length} file${evt.skipped.length === 1 ? ' was' : 's were'} locked and skipped: ${evt.skipped.slice(0, 3).join(', ')}${evt.skipped.length > 3 ? '…' : ''}`, 'err');
+          else toast(`Backup “${evt.name}” finished`);
           load();
         } else if (evt.phase === 'error') {
           running.delete(evt.id);

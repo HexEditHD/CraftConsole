@@ -18,6 +18,10 @@ public class ServerProfile
     public string JvmArguments { get; set; } = string.Empty;
     public ServerType Type { get; set; } = ServerType.Paper;
 
+    // Relaunch automatically when the process dies after having reached Running.
+    // Managed only: the panel can't relaunch a server it didn't start.
+    public bool AutoRestartOnCrash { get; set; }
+
     // ── Rcon (the panel connects to a server it did not start) ─────────────
     // No password here — this type is serialized straight into HTTP responses
     // and SSE status frames, so a password would ship to every connected

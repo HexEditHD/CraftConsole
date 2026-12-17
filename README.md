@@ -39,7 +39,16 @@ plugins, mods, backups and scheduled tasks, all from one password-protected pane
   directory, and a scheduler with interval/daily/player-join/server-ready triggers and
   command/broadcast/restart/run-backup actions. Both backup jobs and tasks can be disabled
   without deleting them.
-- **Diagnostics** — a live dashboard (machine and process CPU/RAM, uptime, player count), a four-minute CPU/RAM history, and an
+- **Safe live backups** — a backup of a running server pauses world saving (`save-off`,
+  `save-all flush`, `save-on`), is written as a `.partial` file and renamed on success, skips
+  files the OS has locked (reported in the result), and can keep only the newest N archives.
+- **Server-aware tasks** — each task targets one server, with a This server / All servers
+  filter, per-weekday daily schedules, a restart warning countdown (`say` messages before the
+  restart), and a `{player}` placeholder for player-join tasks.
+- **Crash auto-restart** — optionally relaunch a managed server that crashes after it was up,
+  with 10 s / 30 s backoff, giving up after 3 crashes in 10 minutes.
+- **Diagnostics** — a live dashboard (machine and process CPU/RAM, uptime, player count), a
+  four-minute CPU/RAM history, and an
   issues feed that distills warnings and errors out of the console automatically.
 - **Security** — multi-user accounts with Admin/Operator roles (PBKDF2-SHA256, server-held
   sessions), a per-IP lockout after repeated failures, loopback-only first-run setup, and RCON
