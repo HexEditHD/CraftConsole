@@ -113,6 +113,34 @@ public sealed class PlayersApiValidationTests : IAsyncDisposable
         Assert.Equal("Player name contains invalid characters.", body.GetProperty("message").GetString());
     }
 
+    [Theory]
+    [InlineData("op", "Steve\nop Steve", "Player name contains invalid characters.")]
+    [InlineData("deop", "Steve\nop Steve", "Player name contains invalid characters.")]
+    [InlineData("op", "   ", "A player name is required.")]
+    [InlineData("deop", "", "A player name is required.")]
+    public async Task Op_and_deop_reject_blank_or_control_character_names(string verb, string target, string message)
+    {
+        var id = await CreateProfileAsync();
+
+        var res = await _client.PostAsJsonAsync($"/api/servers/{id}/players/{verb}", new { target });
+
+        var body = await res.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal(HttpStatusCode.BadRequest, res.StatusCode);
+        Assert.Equal(message, body.GetProperty("message").GetString());
+    }
+
+    [Fact]
+    public async Task Op_requires_a_running_server()
+    {
+        var id = await CreateProfileAsync();
+
+        var res = await _client.PostAsJsonAsync($"/api/servers/{id}/players/op", new { target = "Steve" });
+
+        var body = await res.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal(HttpStatusCode.BadRequest, res.StatusCode);
+        Assert.Equal("The server must be running to change operators.", body.GetProperty("message").GetString());
+    }
+
     [Fact]
     public async Task An_ordinary_target_is_not_caught_by_the_new_guard()
     {

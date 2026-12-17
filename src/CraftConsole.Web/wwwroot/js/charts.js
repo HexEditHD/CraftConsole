@@ -73,3 +73,55 @@ export function gauge(percent, { size = 104, label = '' } = {}) {
   svg.append(num, sub);
   return svg;
 }
+
+/** Compact trend line with an area fill. `values` may contain nulls (gaps).
+ *  `max` fixes the top of the scale (e.g. 100 for percent); otherwise the
+ *  data's own peak is used. Stretches to its container's width. */
+export function sparkline(values, { max, height = 48, color } = {}) {
+  const W = 200;
+  const stroke = color || cssVar('--n-700') || '#bed3e5';
+  const svg = el('svg', {
+    viewBox: `0 0 ${W} ${height}`, preserveAspectRatio: 'none',
+    width: '100%', height, role: 'img', class: 'sparkline',
+  });
+  // Dashed baseline keeps an empty/short series looking like a chart, not a hole.
+  svg.append(el('line', {
+    x1: 0, y1: height - 0.5, x2: W, y2: height - 0.5,
+    stroke: cssVar('--grid') || '#16395c', 'stroke-width': 1, 'stroke-dasharray': '2 3',
+    'vector-effect': 'non-scaling-stroke',
+  }));
+
+  const n = values.length;
+  const real = values.filter(v => v != null);
+  if (n < 2 || !real.length) return svg;
+
+  const top = (max && max > 0) ? max : (Math.max(...real) || 1);
+  const pad = 2;
+  const x = i => (i / (n - 1)) * W;
+  const y = v => pad + (height - pad * 2) * (1 - Math.min(Math.max(v / top, 0), 1));
+
+  // Split at nulls so a gap is drawn as a gap rather than interpolated across.
+  const runs = [];
+  let cur = [];
+  values.forEach((v, i) => {
+    if (v == null) { if (cur.length) runs.push(cur); cur = []; }
+    else cur.push([x(i), y(v)]);
+  });
+  if (cur.length) runs.push(cur);
+
+  for (const run of runs) {
+    const pts = run.map(([px, py]) => `${px.toFixed(1)},${py.toFixed(1)}`).join(' ');
+    if (run.length > 1) {
+      const first = run[0][0].toFixed(1), last = run[run.length - 1][0].toFixed(1);
+      svg.append(el('polygon', {
+        points: `${first},${height} ${pts} ${last},${height}`,
+        fill: stroke, 'fill-opacity': 0.14, stroke: 'none',
+      }));
+    }
+    svg.append(el('polyline', {
+      points: pts, fill: 'none', stroke, 'stroke-width': 1.5,
+      'stroke-linejoin': 'round', 'vector-effect': 'non-scaling-stroke',
+    }));
+  }
+  return svg;
+}

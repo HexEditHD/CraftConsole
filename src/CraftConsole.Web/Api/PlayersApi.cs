@@ -136,6 +136,30 @@ public static class PlayersApi
             .RequireRole(Role.Operator);
         app.MapPost("/api/players/whitelist/reload", async (ProfilesService profiles, ServerRegistry registry)
             => await RunWhitelistCommandOnActive(profiles, registry, "whitelist reload", null)).RequireRole(Role.Operator);
+
+        // ── Operators ─────────────────────────────────────────────────────
+        // Listing is Operator-tier, but op/deop are Admin-only: granting op is
+        // a privilege escalation inside the game.
+        app.MapGet("/api/servers/{id:guid}/players/ops", async (Guid id, ProfilesService profiles, ServerRegistry registry) =>
+            await ServerScope.ResolveAsync(id, profiles, registry) is { } sup
+                ? Results.Json(OpsSnapshot(sup), Json.Options)
+                : Results.NotFound())
+            .RequireRole(Role.Operator);
+
+        app.MapGet("/api/players/ops", async (ProfilesService profiles, ServerRegistry registry) =>
+            Results.Json(OpsSnapshot(await ServerScope.ResolveActiveAsync(profiles, registry)), Json.Options))
+            .RequireRole(Role.Operator);
+
+        foreach (var verb in new[] { "op", "deop" })
+        {
+            app.MapPost($"/api/servers/{{id:guid}}/players/{verb}", async (Guid id, PlayerActionRequest req, ProfilesService profiles, ServerRegistry registry) =>
+                await ServerScope.ResolveAsync(id, profiles, registry) is { } sup
+                    ? await RunOpCommand(sup, verb, req.Target)
+                    : Results.NotFound())
+                .RequireRole(Role.Admin);
+            app.MapPost($"/api/players/{verb}", async (PlayerActionRequest req, ProfilesService profiles, ServerRegistry registry)
+                => await WithActive(profiles, registry, sup => RunOpCommand(sup, verb, req.Target))).RequireRole(Role.Admin);
+        }
     }
 
     // Reason must stay null when Available is true — coercing a legitimately
@@ -162,6 +186,13 @@ public static class PlayersApi
         Entries = sup is null ? [] : ReadServerJson<WhitelistEntry>(sup, "whitelist.json"),
         // white-list is the historical spelling and is still what the file uses.
         Enabled = sup is not null && ReadServerProperty(sup, "white-list") == "true",
+    };
+
+    private static object OpsSnapshot(ServerSupervisor? sup) => new
+    {
+        Available = sup is not null && sup.LocalFileUnavailableReason is null,
+        Reason = sup is null ? ServerScope.NoServerStarted : sup.LocalFileUnavailableReason,
+        Entries = sup is null ? [] : ReadServerJson<OpEntry>(sup, "ops.json"),
     };
 
     private static Task<IResult> RunPlayerCommandOnActive(
@@ -200,6 +231,21 @@ public static class PlayersApi
             });
 
         await sup.SendCommandAsync(command);
+        return Results.NoContent();
+    }
+
+    private static async Task<IResult> RunOpCommand(ServerSupervisor sup, string verb, string target)
+    {
+        if (string.IsNullOrWhiteSpace(target))
+            return Results.BadRequest(new { Message = "A player name is required." });
+        if (HasControlCharacters(target))
+            return Results.BadRequest(new { Message = "Player name contains invalid characters." });
+
+        // Like the whitelist, ops change through the server so ops.json stays in sync.
+        if (sup.Status is not (ServerStatus.Running or ServerStatus.Starting))
+            return Results.BadRequest(new { Message = "The server must be running to change operators." });
+
+        await sup.SendCommandAsync($"{verb} {target.Trim()}");
         return Results.NoContent();
     }
 
