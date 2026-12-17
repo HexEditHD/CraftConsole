@@ -30,3 +30,4 @@ TestResults/
 
 # Local agent settings (launch.json is committed; this one is per-machine)
 .claude/settings.local.json
+.claude/worktrees/
