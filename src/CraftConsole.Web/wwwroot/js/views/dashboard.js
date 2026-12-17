@@ -2,7 +2,7 @@
 import { h, icon, fmtUptime, timeAgo, emptyBlock } from '../ui.js';
 import { on } from '../bus.js';
 import { state } from '../store.js';
-import { gauge, thresholdColor } from '../charts.js';
+import { gauge, sparkline, thresholdColor } from '../charts.js';
 
 const PEAK_WINDOW = 20; // ~40s at the sampler's ~2s interval
 
@@ -38,9 +38,11 @@ export default {
 
     const gauges = h('div', { class: 'gauges' });
     const issues = h('div', {});
+    const history = h('div', {});
 
     el.append(h('div', { class: 'stack' },
       h('div', { class: 'tiles' }, status.el, players.el, cpu.el, mem.el),
+      h('div', { class: 'card' }, h('div', { class: 'card-title' }, 'Last 4 minutes'), history),
       h('div', { class: 'pair' },
         h('div', { class: 'card' }, h('div', { class: 'card-title' }, 'This machine'), gauges),
         h('div', { class: 'card' },
@@ -147,6 +149,34 @@ export default {
                   : '—')));
     }
 
+    function syncHistory() {
+      history.innerHTML = '';
+      const hist = state.metricsHistory;
+      const cpuVals = hist.map(x => x.serverCpuPercent ?? null);
+      const ramVals = hist.map(x => x.serverRamMb ?? null);
+      if (!cpuVals.some(v => v != null) && !ramVals.some(v => v != null)) {
+        history.append(emptyBlock('pulse', null, 'No server process is being sampled yet.'));
+        return;
+      }
+
+      const row = (label, vals, fmt, opts) => {
+        const real = vals.filter(v => v != null);
+        const stats = real.length
+          ? `now ${fmt(real[real.length - 1])} · peak ${fmt(Math.max(...real))} · avg ${fmt(real.reduce((a, b) => a + b, 0) / real.length)}`
+          : 'no data';
+        return h('div', { class: 'spark-row' },
+          h('div', { class: 'spark-head' },
+            h('span', { class: 'spark-label' }, label),
+            h('span', { class: 'mono small dim' }, stats)),
+          sparkline(vals, opts));
+      };
+
+      const ramMax = hist[hist.length - 1]?.serverRamMaxMb || 0;
+      history.append(
+        row('Server CPU', cpuVals, v => `${v.toFixed(0)}%`, { max: 100, height: 56 }),
+        row('Server RAM', ramVals, v => `${(v / 1024).toFixed(1)} GB`, { max: ramMax > 0 ? ramMax : undefined, height: 56 }));
+    }
+
     function syncIssues() {
       issues.innerHTML = '';
       const recent = state.issues.slice(-3).reverse();
@@ -164,12 +194,14 @@ export default {
 
     syncStatus();
     syncMetrics();
+    syncHistory();
     syncIssues();
 
     const offs = [
       on('store:status', syncStatus),
       on('store:players', syncStatus),
       on('store:metrics', syncMetrics),
+      on('store:metrics', syncHistory),
       on('store:issues', syncIssues),
     ];
     return () => offs.forEach(off => off());

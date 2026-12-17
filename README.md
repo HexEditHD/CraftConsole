@@ -25,7 +25,8 @@ plugins, mods, backups and scheduled tasks, all from one password-protected pane
   a command bar with `/`-autocomplete and history.
 - **Players and moderation** — an online roster with IP, geolocation and join time; kick, ban
   and ban-IP with an optional reason; banned-player and banned-IP lists with pardon; a
-  whitelist with an enforcement toggle.
+  whitelist with an enforcement toggle; and an Operators tab to op/deop players (admin-only, since it
+  grants in-game privileges).
 - **Files** — a browser for the whole server directory, jailed so nothing can escape it: edit
   config files in place (allowlisted extensions, 2 MB cap), or upload and download anything
   else — a world backup, the server jar, a modpack — with drag-and-drop and a zip optionally
@@ -38,7 +39,7 @@ plugins, mods, backups and scheduled tasks, all from one password-protected pane
   directory, and a scheduler with interval/daily/player-join/server-ready triggers and
   command/broadcast/restart/run-backup actions. Both backup jobs and tasks can be disabled
   without deleting them.
-- **Diagnostics** — a live dashboard (machine and process CPU/RAM, uptime, player count) and an
+- **Diagnostics** — a live dashboard (machine and process CPU/RAM, uptime, player count), a four-minute CPU/RAM history, and an
   issues feed that distills warnings and errors out of the console automatically.
 - **Security** — multi-user accounts with Admin/Operator roles (PBKDF2-SHA256, server-held
   sessions), a per-IP lockout after repeated failures, loopback-only first-run setup, and RCON
