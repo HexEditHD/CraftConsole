@@ -86,4 +86,39 @@ public class AutomationValidatorTests
         Assert.NotNull(AutomationValidator.ValidateBackupJob(Job(sources: [" "])));
         Assert.NotNull(AutomationValidator.ValidateBackupJob(Job(dest: " ")));
     }
+
+    [Theory]
+    [InlineData(-1)]
+    [InlineData(-50)]
+    public void A_negative_KeepLast_is_rejected(int keep)
+    {
+        var job = Job();
+        job.KeepLast = keep;
+        Assert.NotNull(AutomationValidator.ValidateBackupJob(job));
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData(0)]
+    [InlineData(7)]
+    public void A_missing_zero_or_positive_KeepLast_is_accepted(int? keep)
+    {
+        var job = Job();
+        job.KeepLast = keep;
+        Assert.Null(AutomationValidator.ValidateBackupJob(job));
+    }
+
+    [Theory]
+    [InlineData("", true)]
+    [InlineData("0", true)]
+    [InlineData("15", true)]
+    [InlineData("3600", true)]
+    [InlineData("-1", false)]
+    [InlineData("3601", false)]
+    [InlineData("soon", false)]
+    public void A_restart_warning_must_be_0_to_3600_seconds(string value, bool ok)
+    {
+        var task = Task(TriggerType.Interval, "60", TaskActionType.RestartServer, value);
+        Assert.Equal(ok, AutomationValidator.ValidateTask(task, []) is null);
+    }
 }
