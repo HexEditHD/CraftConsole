@@ -371,6 +371,31 @@ public class SchedulerServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task A_join_trigger_only_fires_for_the_server_it_targets()
+    {
+        var (names, subscription) = ObserveRuns();
+        using var _ = subscription;
+
+        var otherId = Guid.NewGuid();
+        var other = _registry.GetOrCreate(otherId);
+        await _scheduler.AddAsync(new ScheduledTask
+        {
+            Name = "GreetOnA",
+            ServerId = _serverId,
+            TriggerType = TriggerType.PlayerJoin,
+            ActionType = TaskActionType.BroadcastMessage,
+            ActionValue = "welcome",
+            IsEnabled = true,
+        });
+
+        other.SimulateOutput("[12:00:15] [Server thread/INFO]: Alex joined the game");
+        Assert.Empty(await WaitForRunsAsync(names, 1, 400));
+
+        _supervisor.SimulateOutput("[12:00:16] [Server thread/INFO]: Steve joined the game");
+        Assert.Contains("GreetOnA", await WaitForRunsAsync(names, 1));
+    }
+
+    [Fact]
     public async Task Run_now_executes_a_task_regardless_of_its_trigger()
     {
         var (names, subscription) = ObserveRuns();

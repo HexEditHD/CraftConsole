@@ -221,6 +221,8 @@ export default {
                 sourcePaths: sources,
                 destinationPath: f.dest.value.trim(),
                 compression: f.compression.value,
+                // Omitting it would reset a disabled job to enabled (the server default).
+                isEnabled: job?.isEnabled ?? true,
               };
               const req = isNew ? api.post('/api/backups', body) : api.put(`/api/backups/${job.id}`, body);
               return req.then(() => { toast(isNew ? 'Job created' : 'Job saved'); load(); })

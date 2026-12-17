@@ -36,7 +36,9 @@ public sealed class SchedulerService : BackgroundService
     // Tracks which servers' GameEvent this service has already hooked, so
     // SupervisorCreated firing for one already subscribed via All() at
     // construction can't double-subscribe it.
-    private readonly HashSet<Guid> _subscribedServers = [];
+    // Each handler is a per-supervisor closure carrying its server id (GameEvent
+    // itself has none), kept so Dispose can unsubscribe exactly what was added.
+    private readonly Dictionary<Guid, Action<ServerEvent>> _gameHandlers = [];
     private readonly object _subscribeLock = new();
 
     /// <summary>How often trigger conditions are evaluated.</summary>
@@ -61,11 +63,13 @@ public sealed class SchedulerService : BackgroundService
 
     private void SubscribeTo(ServerSupervisor supervisor)
     {
+        var serverId = supervisor.ServerId;
+        Action<ServerEvent> handler = evt => OnGameEvent(serverId, evt);
         lock (_subscribeLock)
         {
-            if (!_subscribedServers.Add(supervisor.ServerId)) return;
+            if (!_gameHandlers.TryAdd(serverId, handler)) return;
         }
-        supervisor.GameEvent += OnGameEvent;
+        supervisor.GameEvent += handler;
     }
 
     public List<ScheduledTask> Snapshot()
@@ -221,12 +225,14 @@ public sealed class SchedulerService : BackgroundService
         }
     }
 
-    private void OnGameEvent(ServerEvent evt)
+    private void OnGameEvent(Guid serverId, ServerEvent evt)
     {
         List<ScheduledTask> triggered;
         lock (_lock)
         {
-            triggered = _tasks.Where(t => t.IsEnabled && t.TriggerType switch
+            // A task only reacts to events from the server it targets.
+            var current = CurrentServerId();
+            triggered = _tasks.Where(t => t.IsEnabled && (t.ServerId ?? current) == serverId && t.TriggerType switch
             {
                 TriggerType.PlayerJoin => evt is PlayerJoinedEvent,
                 TriggerType.ServerReady => evt is ServerReadyEvent,
@@ -302,8 +308,13 @@ public sealed class SchedulerService : BackgroundService
     public override void Dispose()
     {
         _registry.SupervisorCreated -= SubscribeTo;
-        foreach (var supervisor in _registry.All())
-            supervisor.GameEvent -= OnGameEvent;
+        lock (_subscribeLock)
+        {
+            foreach (var supervisor in _registry.All())
+                if (_gameHandlers.TryGetValue(supervisor.ServerId, out var handler))
+                    supervisor.GameEvent -= handler;
+            _gameHandlers.Clear();
+        }
         base.Dispose();
     }
 }

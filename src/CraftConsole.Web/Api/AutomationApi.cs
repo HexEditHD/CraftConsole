@@ -9,6 +9,9 @@ public static class AutomationApi
     public record RestoreRequest(string Archive, string TargetDirectory);
     public record SetEnabledRequest(bool Enabled);
 
+    private static async Task<List<Guid>> BackupIdsAsync(BackupService backups)
+        => (await backups.SnapshotAsync()).Select(j => j.Id).ToList();
+
     public static void MapAutomationApi(this IEndpointRouteBuilder app)
     {
         // ── Backups ───────────────────────────────────────────────────────
@@ -16,10 +19,14 @@ public static class AutomationApi
             Results.Json(new { Jobs = await backups.SnapshotAsync() }, Json.Options)).RequireRole(Role.Operator);
 
         app.MapPost("/api/backups", async (BackupJob job, BackupService backups) =>
-            Results.Json(await backups.AddAsync(job), Json.Options)).RequireRole(Role.Admin);
+            AutomationValidator.ValidateBackupJob(job) is { } error
+                ? Results.BadRequest(new { Message = error })
+                : Results.Json(await backups.AddAsync(job), Json.Options)).RequireRole(Role.Admin);
 
         app.MapPut("/api/backups/{id:guid}", async (Guid id, BackupJob job, BackupService backups) =>
-            await backups.UpdateAsync(id, job) ? Results.NoContent() : Results.NotFound())
+            AutomationValidator.ValidateBackupJob(job) is { } error
+                ? Results.BadRequest(new { Message = error })
+                : await backups.UpdateAsync(id, job) ? Results.NoContent() : Results.NotFound())
             .RequireRole(Role.Admin);
 
         app.MapDelete("/api/backups/{id:guid}", async (Guid id, BackupService backups) =>
@@ -82,11 +89,15 @@ public static class AutomationApi
         app.MapGet("/api/tasks", (SchedulerService scheduler) =>
             Results.Json(new { Tasks = scheduler.Snapshot() }, Json.Options)).RequireRole(Role.Admin);
 
-        app.MapPost("/api/tasks", async (ScheduledTask task, SchedulerService scheduler) =>
-            Results.Json(await scheduler.AddAsync(task), Json.Options)).RequireRole(Role.Admin);
+        app.MapPost("/api/tasks", async (ScheduledTask task, SchedulerService scheduler, BackupService backups) =>
+            AutomationValidator.ValidateTask(task, await BackupIdsAsync(backups)) is { } error
+                ? Results.BadRequest(new { Message = error })
+                : Results.Json(await scheduler.AddAsync(task), Json.Options)).RequireRole(Role.Admin);
 
-        app.MapPut("/api/tasks/{id:guid}", async (Guid id, ScheduledTask task, SchedulerService scheduler) =>
-            await scheduler.UpdateAsync(id, task) ? Results.NoContent() : Results.NotFound())
+        app.MapPut("/api/tasks/{id:guid}", async (Guid id, ScheduledTask task, SchedulerService scheduler, BackupService backups) =>
+            AutomationValidator.ValidateTask(task, await BackupIdsAsync(backups)) is { } error
+                ? Results.BadRequest(new { Message = error })
+                : await scheduler.UpdateAsync(id, task) ? Results.NoContent() : Results.NotFound())
             .RequireRole(Role.Admin);
 
         app.MapPost("/api/tasks/{id:guid}/enabled", async (Guid id, SetEnabledRequest req, SchedulerService scheduler) =>
