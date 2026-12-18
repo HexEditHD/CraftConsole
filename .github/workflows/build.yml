@@ -26,6 +26,18 @@ jobs:
         with:
           global-json-file: global.json
 
+      # The SPA ships as plain ES modules with no bundler, so nothing else would
+      # catch a syntax error: one bad module blanks the whole panel at load time.
+      # Node is preinstalled on the hosted Ubuntu runner.
+      - name: Check SPA JavaScript syntax
+        if: runner.os == 'Linux'
+        run: |
+          status=0
+          for f in $(git ls-files 'src/CraftConsole.Web/wwwroot/js/*.js'); do
+            node --input-type=module --check < "$f" || { echo "::error file=$f::JavaScript syntax error"; status=1; }
+          done
+          exit $status
+
       - name: Restore
         run: dotnet restore CraftConsole.slnx
 
