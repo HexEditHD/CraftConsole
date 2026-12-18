@@ -13,6 +13,9 @@ export default {
   render(el) {
     let tabs = [];        // {path, name, content, savedContent, dirty}
     let active = null;
+    // Folders start collapsed; this remembers the ones the user opened so a
+    // tree reload (after an upload, say) doesn't fold them all back up.
+    const expanded = new Set();
 
     const tree = h('div', { class: 'file-tree' });
     const uploadInput = h('input', {
@@ -117,16 +120,19 @@ export default {
         return h('div', { class: 'tree-node' }, row);
       }
 
-      const wrap = h('div', { class: 'tree-node' });
+      const isOpen = expanded.has(node.path);
+      const wrap = h('div', { class: isOpen ? 'tree-node' : 'tree-node collapsed' });
       const chevron = icon('chevronDown');
+      if (!isOpen) chevron.style.transform = 'rotate(-90deg)';
       // A folder row is also a drop target — uploads land inside it rather
       // than at the tree root. stopPropagation keeps the drop from also
       // triggering treePane's own root-level handler above.
       const row = h('div', {
         class: 'tree-row',
         onclick: () => {
-          wrap.classList.toggle('collapsed');
-          chevron.style.transform = wrap.classList.contains('collapsed') ? 'rotate(-90deg)' : '';
+          const collapsed = wrap.classList.toggle('collapsed');
+          chevron.style.transform = collapsed ? 'rotate(-90deg)' : '';
+          if (collapsed) expanded.delete(node.path); else expanded.add(node.path);
         },
         ondragover: e => { e.preventDefault(); e.stopPropagation(); row.classList.add('drop-target'); },
         ondragleave: () => row.classList.remove('drop-target'),
@@ -135,7 +141,8 @@ export default {
           e.stopPropagation();
           row.classList.remove('drop-target');
           const files = [...(e.dataTransfer?.files ?? [])];
-          if (files.length) uploadFiles(files, node.path);
+          // Open the target folder so the uploaded files are visible after the reload.
+          if (files.length) { expanded.add(node.path); uploadFiles(files, node.path); }
         },
       }, chevron, icon('folder'), h('span', { class: 'name', style: { fontWeight: 600 } }, node.name));
       wrap.append(row, h('div', { class: 'tree-children' }, node.children.map(nodeEl)));
