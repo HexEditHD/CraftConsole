@@ -35,7 +35,8 @@ Environment=DOTNET_EnableDiagnostics=0
 # usual hardening would break it:
 #   ProtectSystem=strict / ReadOnlyPaths — blocks writing server directories
 #   ProtectHome=true                     — servers commonly live under /home
-#   PrivateUsers / RestrictNamespaces    — break child process creation
+#   PrivateUsers / RestrictNamespaces    — break child process creation, and
+#                                          reconnecting to a server after a crash
 #   MemoryDenyWriteExecute               — breaks the JVM JIT outright
 # What remains is what can be applied without constraining that workload.
 NoNewPrivileges=true
@@ -54,9 +55,11 @@ TasksMax=infinity
 
 # Give a running server time to save and shut down before systemd escalates.
 # The panel stops the JVM gracefully first and terminates it if it will not exit.
-# KillMode=mixed sends SIGTERM to the panel only, letting it manage its child.
+# KillMode=process signals the panel only. Anything else would also kill the Minecraft
+# servers when the panel crashes; this way they keep running and the restarted panel
+# reconnects to them.
 TimeoutStopSec=120
-KillMode=mixed
+KillMode=process
 
 [Install]
 WantedBy=multi-user.target

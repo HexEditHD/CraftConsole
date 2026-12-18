@@ -18,7 +18,7 @@ public sealed record ServerCapabilities(
     bool HasUptime,
     bool HasPlayerDetail)
 {
-    /// <summary>False only for an attached server without RCON, whose console belongs to whoever started it.</summary>
+    /// <summary>False only for an attached server whose console input can't be reached and that has RCON off.</summary>
     public bool CanSendCommands { get; init; } = true;
 
     /// <summary>A process the panel launched and owns.</summary>

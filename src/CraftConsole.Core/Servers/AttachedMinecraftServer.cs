@@ -9,9 +9,10 @@ namespace CraftConsole.Core.Servers;
 
 /// <summary>
 /// A local server that was already running when the panel found it — typically one an
-/// earlier run of the panel launched and left behind. Its console pipes belong to
-/// whoever started it, so output comes from its log file and commands go over RCON
-/// when that is on. Disposing only lets go; nothing here ever kills the process.
+/// earlier run of the panel launched and left behind. Output comes from its log file.
+/// Commands go straight to its console input if that is still open (see
+/// <see cref="ConsolePipe"/>), otherwise over RCON when that is on. Disposing only lets
+/// go; nothing here ever kills the process.
 /// </summary>
 public sealed partial class AttachedMinecraftServer : IMinecraftServer
 {
@@ -30,8 +31,9 @@ public sealed partial class AttachedMinecraftServer : IMinecraftServer
     private readonly object _gate = new();
 
     private ServerStatus _status = ServerStatus.Stopped;
+    private FileStream? _input;
     private RconClient? _rcon;
-    private bool _canSendCommands;
+    private bool _rconWorks;
     private bool _sawStopping;
     private bool _ended;
     private Task _loop = Task.CompletedTask;
@@ -61,11 +63,12 @@ public sealed partial class AttachedMinecraftServer : IMinecraftServer
     {
         get
         {
-            // Without RCON a clean shutdown needs SIGTERM, which Windows has no equivalent of.
-            var canStop = _canSendCommands || !OperatingSystem.IsWindows();
+            // Without commands a clean shutdown needs SIGTERM, which Windows has no equivalent of.
+            var canSend = _input is not null || _rconWorks;
+            var canStop = canSend || !OperatingSystem.IsWindows();
             return ServerCapabilities.Managed with
             {
-                CanStop = canStop, CanRestart = canStop, CanSendCommands = _canSendCommands,
+                CanStop = canStop, CanRestart = canStop, CanSendCommands = canSend,
             };
         }
     }
@@ -75,7 +78,13 @@ public sealed partial class AttachedMinecraftServer : IMinecraftServer
 
     public async Task StartAsync(CancellationToken ct = default)
     {
-        if (!IsAlive()) throw new InvalidOperationException("The server is no longer running.");
+        // Opened before the check: once open it can't turn into another process's input.
+        _input = ConsolePipe.TryOpen(_process.Pid);
+        if (!IsAlive())
+        {
+            DropInput();
+            throw new InvalidOperationException("The server is no longer running.");
+        }
 
         History = ParseHistory(_tail.ReadNew());
         await TryConnectRconAsync(ct);
@@ -100,7 +109,7 @@ public sealed partial class AttachedMinecraftServer : IMinecraftServer
 
         if (!await RequestStopAsync(ct))
         {
-            Emit("The panel has no way to stop this server: RCON is off. Stop it from where it was started.",
+            Emit("The panel has no way to stop this server. Stop it from where it was started.",
                 ConsoleEntryLevel.Error);
             PublishStatus(before);
             return;
@@ -117,7 +126,20 @@ public sealed partial class AttachedMinecraftServer : IMinecraftServer
 
     private async Task<bool> RequestStopAsync(CancellationToken ct)
     {
-        if (_canSendCommands)
+        if (_input is not null)
+        {
+            try
+            {
+                await ConsolePipe.WriteLineAsync(_input, "stop", ct);
+                return true;
+            }
+            catch (IOException)
+            {
+                if (_sawStopping || !IsAlive()) return true;
+            }
+        }
+
+        if (_rconWorks)
         {
             try
             {
@@ -137,7 +159,15 @@ public sealed partial class AttachedMinecraftServer : IMinecraftServer
 
     public async Task<string?> SendCommandAsync(string command, CancellationToken ct = default)
     {
-        try { return await ExecuteRconAsync(command, ct); }
+        try
+        {
+            if (_input is null) return await ExecuteRconAsync(command, ct);
+
+            // A line break would be two commands; same last check as ServerProcessManager.
+            if (!command.Contains('\n') && !command.Contains('\r'))
+                await ConsolePipe.WriteLineAsync(_input, command, ct);
+            return null; // the reply arrives through the log
+        }
         catch (Exception ex) { return $"Command failed: {ex.Message}"; }
     }
 
@@ -146,17 +176,18 @@ public sealed partial class AttachedMinecraftServer : IMinecraftServer
     /// <summary>Tries it rather than trusting the file, which may have been edited since the server read it.</summary>
     private async Task TryConnectRconAsync(CancellationToken ct)
     {
+        if (_input is not null) return; // not needed
         if (!string.Equals(Property("enable-rcon"), "true", StringComparison.OrdinalIgnoreCase)) return;
         try
         {
             await _rconGate.WaitAsync(ct);
             try { await ConnectRconAsync(ct); }
             finally { _rconGate.Release(); }
-            _canSendCommands = true;
+            _rconWorks = true;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            _canSendCommands = false;
+            _rconWorks = false;
         }
     }
 
@@ -198,6 +229,12 @@ public sealed partial class AttachedMinecraftServer : IMinecraftServer
     {
         if (_rcon is { } old) await old.DisposeAsync();
         _rcon = null;
+    }
+
+    private void DropInput()
+    {
+        _input?.Dispose();
+        _input = null;
     }
 
     private string? Property(string key) => ServerProperties.Read(Profile.WorkingDirectory, key);
@@ -293,6 +330,7 @@ public sealed partial class AttachedMinecraftServer : IMinecraftServer
         try { await _loop; } catch { /* detaching regardless */ }
         _exited.TrySetResult(); // releases a StopAsync still waiting
         await DropRconAsync();
+        DropInput();
         _tail.Dispose();
         _console.Dispose();
         _statusChanged.Dispose();

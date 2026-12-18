@@ -121,6 +121,19 @@ public class ServerProcessManagerTests
         Assert.Null(run.Manager.ProcessId);
     }
 
+    [Fact]
+    public async Task A_launched_server_keeps_its_command_input_open_for_a_later_panel()
+    {
+        await using var run = new FakeServerRun();
+        await run.Manager.StartAsync();
+        await run.WaitForStatusAsync(ServerStatus.Running);
+
+        await using (var input = ConsolePipe.TryOpen(run.Manager.ProcessId!.Value))
+            await ConsolePipe.WriteLineAsync(input!, "fake chat", CancellationToken.None);
+
+        await run.WaitForConsoleAsync("hello world");
+    }
+
     // ── Regression: start failure wedged the manager ───────────────────────
 
     [Fact]

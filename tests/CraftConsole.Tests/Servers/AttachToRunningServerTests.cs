@@ -15,11 +15,11 @@ namespace CraftConsole.Tests.Servers;
 /// the way a previous panel would have, then found, adopted and followed.
 /// </summary>
 [Collection(nameof(FakeServerCollection))]
-public sealed class AttachToRunningServerTests : IAsyncDisposable
+public sealed class AttachToRunningServerTests : IAsyncLifetime
 {
     private readonly string _root = Path.Combine(Path.GetTempPath(), "cc-attach-" + Guid.NewGuid());
     private readonly string _dir;
-    private readonly Process _server;
+    private Process _server;
     private readonly ProfilesService _profiles;
     private readonly ServerRegistry _registry;
     private readonly RunningServersService _running;
@@ -59,7 +59,10 @@ public sealed class AttachToRunningServerTests : IAsyncDisposable
             detector, _profiles, _registry, NullLogger<RunningServersService>.Instance);
     }
 
-    public async ValueTask DisposeAsync()
+    public Task InitializeAsync() => Task.CompletedTask;
+
+    // xUnit 2 never calls IAsyncDisposable on a test class, which would leave the servers running.
+    public async Task DisposeAsync()
     {
         await _registry.DisposeAllAsync();
         if (!_server.HasExited) _server.Kill();
@@ -177,7 +180,66 @@ public sealed class AttachToRunningServerTests : IAsyncDisposable
 
         await sup.SendCommandAsync("list");
 
-        Assert.True(Shows(sup, "RCON is off"));
+        Assert.True(Shows(sup, ServerSupervisor.NoCommandsReason));
+    }
+
+    /// <summary>
+    /// Swaps in a server launched the way the panel does, then closes the launcher's ends of
+    /// its pipes, which is all a killed panel leaves behind.
+    /// </summary>
+    private async Task RelaunchAndAbandonAsync()
+    {
+        await WaitForLogAsync("Done (");
+        _server.Kill();
+        await _server.WaitForExitAsync();
+        _server.Dispose();
+        File.Delete(LogFile);
+
+        var start = new ProcessStartInfo(FakeServer.Path, "-Xms256M -Xmx768M -Dmotd=\"it's $HOME\" -jar \"paper 1.21.4.jar\" nogui")
+        {
+            WorkingDirectory = _dir, UseShellExecute = false,
+            RedirectStandardInput = true, RedirectStandardOutput = true,
+        };
+        start.Environment["CRAFTCONSOLE_FAKE_LOG"] = "1";
+        _server = new Process { StartInfo = start };
+        ConsolePipe.Start(_server);
+        await WaitForLogAsync("Done (");
+        _server.StandardInput.Close();
+        _server.StandardOutput.Close();
+        await Task.Delay(300);
+        Assert.False(_server.HasExited); // an ordinary pipe would have ended it
+    }
+
+    [Fact]
+    public async Task A_server_whose_panel_died_takes_commands_without_rcon()
+    {
+        await RelaunchAndAbandonAsync();
+        Assert.Equal(
+            ["-Xms256M", "-Xmx768M", "-Dmotd=it's $HOME", "-jar", "paper 1.21.4.jar", "nogui"],
+            JavaProcessInspector.Inspect(_server.Id)!.Arguments);
+
+        var sup = await AdoptAsync();
+        Assert.True(sup.Capabilities.CanSendCommands);
+        await sup.SendCommandAsync("/list");
+        await WaitAsync(() => Shows(sup, "There are 0 of a max of 20 players"));
+
+        await sup.StopAsync();
+        await _server.WaitForExitAsync();
+        Assert.True(Shows(sup, "Saving worlds")); // only the "stop" command logs this, SIGTERM doesn't
+        Assert.Equal(ServerStatus.Stopped, sup.Status);
+    }
+
+    [Fact]
+    public async Task A_second_panel_dying_does_not_end_the_server_either()
+    {
+        await RelaunchAndAbandonAsync();
+        await (await AdoptAsync()).SendCommandAsync("list");
+        await _registry.DisposeAllAsync();
+        await Task.Delay(300);
+
+        Assert.False(_server.HasExited);
+        await using var input = ConsolePipe.TryOpen(_server.Id);
+        Assert.NotNull(input);
     }
 
     [Fact]

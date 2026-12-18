@@ -355,8 +355,8 @@ public sealed partial class ServerSupervisor : IAsyncDisposable
     }
 
     public const string NoCommandsReason =
-        "This server was started outside this panel session and RCON is off, so it can't receive commands. " +
-        "Stop it and start it again from the panel to get full control.";
+        "This server's command input isn't open to the panel, so it can't receive commands. " +
+        "They work once it has been started from this panel.";
 
     public async Task AcceptEulaAsync(CancellationToken ct = default)
     {

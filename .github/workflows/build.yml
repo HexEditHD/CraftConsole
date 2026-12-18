@@ -96,6 +96,12 @@ jobs:
           sudo systemctl is-active --quiet craftconsole.service
           test -d /var/lib/craftconsole
 
+          # Servers must outlive a crash of the panel, which depends on the unit's KillMode.
+          if ! timeout 180 bash packaging/check-crash-survival.sh; then
+            sudo journalctl -u craftconsole --no-pager -n 60
+            exit 1
+          fi
+
           sudo apt-get purge -y craftconsole
           # Purge must leave nothing behind.
           ! test -e /opt/craftconsole/CraftConsole

@@ -6,6 +6,7 @@ import { on } from '../bus.js';
 import { state } from '../store.js';
 import { usernameColor } from '../usercolor.js';
 import { commandSuggest } from '../components/command-suggest.js';
+import { restartServer } from '../components/server-controls.js';
 
 const QUICK = ['/list', '/save-all', '/whitelist on', '/weather clear', '/time set day'];
 
@@ -94,9 +95,12 @@ export default {
       class: 'hint', style: { padding: '6px 10px', display: 'none', borderBottom: '1px solid var(--rule)' },
     }, 'RCON transcript — command replies and player join/leave only, not the full server log.');
 
+    const attachedText = h('span', { style: { flex: '1 1 260px' } });
+    const enableBtn = h('button', { class: 'btn sm', onclick: restartServer }, icon('restart'), 'Restart to enable commands');
     const attachedNote = h('div', {
-      class: 'hint', style: { padding: '6px 10px', display: 'none', borderBottom: '1px solid var(--rule)' },
-    }, 'This server was already running when the panel connected, and RCON is off, so you can watch it but not send commands. Stop it and start it again from here to get full control.');
+      class: 'hint',
+      style: { padding: '6px 10px', display: 'none', flexWrap: 'wrap', alignItems: 'center', gap: 'var(--s2)', borderBottom: '1px solid var(--rule)' },
+    }, attachedText, enableBtn);
 
     const toBottom = () => { log.scrollTop = log.scrollHeight; };
     const nearBottom = () => log.scrollHeight - log.scrollTop - log.clientHeight < 60;
@@ -196,7 +200,12 @@ export default {
       const hasStream = state.status?.capabilities?.hasConsoleStream ?? true;
       rconNote.style.display = hasStream ? 'none' : '';
       const canSend = state.status?.capabilities?.canSendCommands ?? true;
-      attachedNote.style.display = canSend ? 'none' : '';
+      const canRestart = state.status?.capabilities?.canRestart ?? true;
+      attachedNote.style.display = canSend ? 'none' : 'flex';
+      attachedText.textContent = 'This server was already running and its command input isn’t open to the panel, so you can watch it but not send commands. '
+        + (canRestart ? 'One restart from here turns them on.' : 'Stop it from where it was started, then start it here.');
+      enableBtn.style.display = canRestart ? '' : 'none';
+      enableBtn.disabled = state.status?.status !== 'Running';
       input.disabled = sendBtn.disabled = !canSend;
       for (const chip of railPanel.querySelectorAll('.chip-cmd')) chip.disabled = !canSend;
     }
