@@ -5,23 +5,7 @@ import { api } from '../api.js';
 import { on } from '../bus.js';
 import { state } from '../store.js';
 import { usernameColor } from '../usercolor.js';
-
-const COMMANDS = [
-  '/advancement', '/attribute', '/ban', '/ban-ip', '/banlist', '/bossbar',
-  '/clear', '/clone', '/damage', '/data', '/datapack', '/debug',
-  '/defaultgamemode', '/deop', '/difficulty', '/effect', '/enchant',
-  '/execute', '/experience', '/fill', '/fillbiome', '/forceload',
-  '/function', '/gamemode', '/gamerule', '/give', '/help', '/item',
-  '/kick', '/kill', '/list', '/locate', '/loot', '/me', '/msg',
-  '/op', '/pardon', '/pardon-ip', '/particle', '/perf', '/place',
-  '/playsound', '/recipe', '/reload', '/return', '/ride',
-  '/save-all', '/save-off', '/save-on', '/say', '/schedule',
-  '/scoreboard', '/seed', '/setblock', '/setworldspawn',
-  '/spawnpoint', '/spreadplayers', '/stop', '/stopsound',
-  '/summon', '/tag', '/team', '/teleport', '/tell', '/tellraw',
-  '/time', '/title', '/tp', '/trigger', '/weather',
-  '/whitelist', '/worldborder', '/xp',
-];
+import { commandSuggest } from '../components/command-suggest.js';
 
 const QUICK = ['/list', '/save-all', '/whitelist on', '/weather clear', '/time set day'];
 
@@ -54,7 +38,6 @@ export default {
     let follow = state.settings?.autoScrollConsole ?? true;
     let history = JSON.parse(localStorage.getItem('cc-cmd-history') ?? '[]');
     let historyIndex = -1;
-    let selSuggestion = -1;
     let pending = [];
     let rafQueued = false;
 
@@ -114,17 +97,12 @@ export default {
     const toBottom = () => { log.scrollTop = log.scrollHeight; };
     const nearBottom = () => log.scrollHeight - log.scrollTop - log.clientHeight < 60;
 
-    const suggest = h('div', {
-      class: 'suggest', style: { display: 'none' },
-      onmousedown: e => { if (e.target === suggest) e.preventDefault(); },
-    });
-
     const input = h('input', {
       class: 'input',
       placeholder: 'Run a command — / to autocomplete, ↑ for history',
       onkeydown: onKey,
-      oninput: refreshSuggest,
     });
+    const suggest = commandSuggest(input);
 
     const sendBtn = h('button', {
       class: 'btn primary send', title: 'Send', 'aria-label': 'Send command', onclick: send,
@@ -148,7 +126,7 @@ export default {
         h('div', { class: 'console-bar' }, seg, h('div', { class: 'console-search' }, icon('search'), searchInput), followBtn, clearBtn),
         rconNote,
         h('div', { style: { position: 'relative', flex: '1', minHeight: '0', display: 'flex', flexDirection: 'column' } }, log, jump),
-        h('div', { class: 'composer' }, suggest, h('span', { class: 'caret' }, '>'), input, sendBtn)),
+        h('div', { class: 'composer' }, suggest.el, h('span', { class: 'caret' }, '>'), input, sendBtn)),
       railPanel));
     el.style.height = '100%';
 
@@ -247,43 +225,22 @@ export default {
       }
       historyIndex = -1;
       input.value = '';
-      hideSuggest();
+      suggest.hide();
       try { await api.post('/api/server/command', { command: cmd }); }
       catch (err) { toast(err.message, 'err'); }
       input.focus();
     }
 
     function onKey(e) {
-      const open = suggest.style.display !== 'none';
-      if (open && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
-        e.preventDefault();
-        const items = [...suggest.children];
-        selSuggestion = e.key === 'ArrowDown'
-          ? Math.min(selSuggestion + 1, items.length - 1)
-          : Math.max(selSuggestion - 1, 0);
-        items.forEach((it, i) => it.classList.toggle('sel', i === selSuggestion));
-        items[selSuggestion]?.scrollIntoView({ block: 'nearest' });
-        return;
-      }
-      if (open && e.key === 'Tab') {
-        e.preventDefault();
-        accept(suggest.children[Math.max(selSuggestion, 0)]?.textContent);
-        return;
-      }
-      if (open && e.key === 'Enter' && selSuggestion >= 0) {
-        e.preventDefault();
-        accept(suggest.children[selSuggestion]?.textContent);
-        return;
-      }
-      if (e.key === 'Escape') { hideSuggest(); return; }
+      if (suggest.handleKey(e)) return;
       if (e.key === 'Enter') { send(); return; }
 
-      if (e.key === 'ArrowUp' && !open) {
+      if (e.key === 'ArrowUp') {
         e.preventDefault();
         if (!history.length) return;
         historyIndex = historyIndex === -1 ? history.length - 1 : Math.max(historyIndex - 1, 0);
         input.value = history[historyIndex];
-      } else if (e.key === 'ArrowDown' && !open) {
+      } else if (e.key === 'ArrowDown') {
         e.preventDefault();
         if (historyIndex === -1) return;
         if (historyIndex < history.length - 1) {
@@ -294,34 +251,6 @@ export default {
           input.value = '';
         }
       }
-    }
-
-    function refreshSuggest() {
-      const value = input.value;
-      if (!value.startsWith('/')) { hideSuggest(); return; }
-      const found = COMMANDS.filter(c => c.startsWith(value.toLowerCase()));
-      if (!found.length || (found.length === 1 && found[0] === value)) { hideSuggest(); return; }
-      suggest.innerHTML = '';
-      selSuggestion = -1;
-      for (const cmd of found)
-        suggest.append(h('div', {
-          class: 'suggest-item',
-          onmousedown: e => { e.preventDefault(); accept(cmd); },
-        }, cmd));
-      suggest.scrollTop = 0;
-      suggest.style.display = '';
-    }
-
-    function accept(cmd) {
-      if (!cmd) return;
-      input.value = cmd + ' ';
-      hideSuggest();
-      input.focus();
-    }
-
-    function hideSuggest() {
-      suggest.style.display = 'none';
-      selSuggestion = -1;
     }
 
     function syncRail() {
