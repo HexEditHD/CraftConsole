@@ -1,0 +1,28 @@
+{
+  // F5 runs the panel under the debugger. Requires the C# extension (C# Dev Kit)
+  // installed on the side VS Code builds on — in WSL, "Install in WSL".
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "CraftConsole panel (HTTP)",
+      "type": "coreclr",
+      "request": "launch",
+      "preLaunchTask": "build",
+      // SelfContained=true makes the build emit a native app host per runtime
+      // identifier; this is the linux-x64 one (WSL / x64 Linux).
+      "program": "${workspaceFolder}/src/CraftConsole.Web/bin/Debug/net10.0/linux-x64/CraftConsole",
+      "args": ["--environment", "Development", "--no-browser", "--http"],
+      // Development serves wwwroot from the content root, which is the working directory.
+      "cwd": "${workspaceFolder}/src/CraftConsole.Web",
+      "console": "internalConsole",
+      "stopAtEntry": false,
+      // Opens the panel once Kestrel is listening. 127.0.0.1 rather than localhost:
+      // from Windows, localhost tries IPv6 first, which the panel doesn't listen on.
+      "serverReadyAction": {
+        "action": "openExternally",
+        "pattern": "Now listening on:\\s+https?://\\S+:([0-9]+)",
+        "uriFormat": "http://127.0.0.1:%s"
+      }
+    }
+  ]
+}
