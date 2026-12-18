@@ -186,6 +186,9 @@ public static class PlayersApi
         Entries = sup is null ? [] : ReadServerJson<WhitelistEntry>(sup, "whitelist.json"),
         // white-list is the historical spelling and is still what the file uses.
         Enabled = sup is not null && ReadServerProperty(sup, "white-list") == "true",
+        // Learned from the console stream, not a file — so always empty over
+        // RCON, which has no stream to see the refusals in.
+        RecentlyRejected = sup?.WhitelistRejectionsSnapshot() ?? [],
     };
 
     private static object OpsSnapshot(ServerSupervisor? sup) => new

@@ -22,6 +22,14 @@ public static class ServerEventParser
     // Anchored. Unanchored, a player chatting "Done (1.0s)!" flipped a Starting
     // server to Running; the same trick faked overload warnings.
     private static readonly Regex ServerReady = new(@"^Done \(\d+[.,]\d+s\)!", RegexOptions.Compiled);
+    // A join refused by the whitelist. Paper/Vanilla log it twice, as
+    // "Disconnecting Steve (/1.2.3.4:5): You are not white-listed on this server!"
+    // and "Steve (/1.2.3.4:5) lost connection: <same reason>" — both are matched so
+    // either alone is enough; ServerSupervisor collapses the pair into one. Anchored,
+    // and checked after chat, so a player typing the sentence can't fake it.
+    private static readonly Regex NotWhitelisted = new(
+        @"^(?:Disconnecting (?<name>\w+) \([^)]*\)|(?<name>\w+) \([^)]*\) lost connection): You are not white-?listed on this server!?\s*$",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase);
     private static readonly Regex Overloaded  = new(@"^Can't keep up! Is the server overloaded\? Running (?<ms>[\d.,]+)ms", RegexOptions.Compiled);
 
     public static ServerEvent? TryParse(ConsoleEntry entry)
@@ -64,6 +72,9 @@ public static class ServerEventParser
 
         if (ServerReady.IsMatch(msg))
             return new ServerReadyEvent();
+
+        if (NotWhitelisted.Match(msg) is { Success: true } rejected)
+            return new PlayerNotWhitelistedEvent(rejected.Groups["name"].Value);
 
         // InvariantCulture: a server logging "2043,5ms" under a comma-decimal locale
         // silently failed to parse, dropping the event entirely.

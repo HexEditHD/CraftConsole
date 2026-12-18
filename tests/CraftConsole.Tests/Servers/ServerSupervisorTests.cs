@@ -114,4 +114,50 @@ public class ServerSupervisorTests
         var player = Assert.Single(test.Supervisor.PlayersSnapshot());
         Assert.Equal("192.168.1.50", PropertyOf(player, "IpAddress"));
     }
+
+    // ── Whitelist refusals ───────────────────────────────────────────────
+
+    private const string Disconnecting =
+        "[20:07:56] [Server thread/INFO]: Disconnecting {0} (/127.0.0.1:50274): You are not white-listed on this server!";
+    private const string LostConnection =
+        "[20:07:56] [Server thread/INFO]: {0} (/127.0.0.1:50274) lost connection: You are not white-listed on this server!";
+
+    [Fact]
+    public async Task The_two_lines_logged_for_one_refusal_record_one_rejection()
+    {
+        await using var test = new TestSupervisor();
+
+        test.Supervisor.SimulateOutput(string.Format(Disconnecting, "HexEditHD"));
+        test.Supervisor.SimulateOutput(string.Format(LostConnection, "HexEditHD"));
+
+        var rejection = Assert.Single(test.Supervisor.WhitelistRejectionsSnapshot());
+        Assert.Equal("HexEditHD", rejection.Username);
+    }
+
+    [Fact]
+    public async Task A_rejected_player_drops_off_the_list_once_they_join()
+    {
+        await using var test = new TestSupervisor();
+
+        test.Supervisor.SimulateOutput(string.Format(Disconnecting, "HexEditHD"));
+        test.Supervisor.SimulateOutput(string.Format(Disconnecting, "Alex"));
+        test.Supervisor.SimulateOutput("HexEditHD joined the game");
+
+        var rejection = Assert.Single(test.Supervisor.WhitelistRejectionsSnapshot());
+        Assert.Equal("Alex", rejection.Username);
+    }
+
+    [Fact]
+    public async Task Rejections_are_newest_first_and_capped()
+    {
+        await using var test = new TestSupervisor();
+
+        for (var i = 0; i <= ServerSupervisor.MaxWhitelistRejections; i++)
+            test.Supervisor.SimulateOutput(string.Format(Disconnecting, $"Player{i}"));
+
+        var names = test.Supervisor.WhitelistRejectionsSnapshot().Select(r => r.Username).ToList();
+        Assert.Equal(ServerSupervisor.MaxWhitelistRejections, names.Count);
+        Assert.Equal($"Player{ServerSupervisor.MaxWhitelistRejections}", names[0]);
+        Assert.DoesNotContain("Player0", names);
+    }
 }

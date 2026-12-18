@@ -486,6 +486,8 @@ table.table { width: 100%; border-collapse: collapse; font-size: var(--t-sm); }
 .toast.err { border-color: var(--bad); }
 .toast.err .icon { color: var(--bad); }
 .toast.leaving { opacity: 0; transition: opacity .14s; }
+.toast.info .icon { color: var(--warn); }
+.toast.has-action .btn { margin-left: auto; flex-shrink: 0; }
 @keyframes toastIn { from { opacity: 0; transform: translateY(6px); } }
 
 .modal-backdrop {
