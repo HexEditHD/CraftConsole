@@ -263,6 +263,19 @@ function buildSignOut() {
   btn.addEventListener('click', signOut);
 }
 
+/** A fresh install has no profiles, so a server left running would otherwise go unnoticed. */
+async function announceRunningServers() {
+  if (!isAdmin()) return;
+  let found;
+  try { found = (await api.get('/api/running-servers')).servers.filter(s => !s.problem); }
+  catch { return; }
+  if (!found.length || location.hash.startsWith('#/server')) return;
+  toast(found.length === 1
+    ? `A Minecraft server is already running in “${found[0].name}”`
+    : `${found.length} Minecraft servers are already running`, 'info', undefined,
+  { label: 'Show', onClick: () => { location.hash = '#/server'; } });
+}
+
 // ── Boot ────────────────────────────────────────────────────────────────
 (async function boot() {
   await initStore();
@@ -302,6 +315,7 @@ function buildSignOut() {
   });
 
   connectSse();
+  announceRunningServers();
 
   window.addEventListener('hashchange', route);
   route();

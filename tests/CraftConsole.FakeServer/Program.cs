@@ -15,6 +15,8 @@
 //   stderr      write an unprefixed failure to stderr and exit non-zero
 //
 // CRAFTCONSOLE_FAKE_BOOT_MS overrides the boot delay (default 60ms).
+// CRAFTCONSOLE_FAKE_LOG=1 also writes logs/latest.log, kept open like log4j does,
+// and shuts down cleanly on SIGTERM as a real server does.
 
 using System.Globalization;
 
@@ -25,8 +27,28 @@ var bootMs = int.TryParse(
     ? parsed
     : 60;
 
-void Log(string level, string message) =>
-    Console.WriteLine($"[{DateTime.Now:HH:mm:ss}] [Server thread/{level}]: {message}");
+StreamWriter? logFile = null;
+if (Environment.GetEnvironmentVariable("CRAFTCONSOLE_FAKE_LOG") == "1")
+{
+    Directory.CreateDirectory("logs");
+    logFile = new StreamWriter(new FileStream(
+        Path.Combine("logs", "latest.log"), FileMode.Create, FileAccess.Write,
+        FileShare.ReadWrite | FileShare.Delete)) { AutoFlush = true };
+}
+
+void Log(string level, string message)
+{
+    var text = $"[{DateTime.Now:HH:mm:ss}] [Server thread/{level}]: {message}";
+    Console.WriteLine(text);
+    logFile?.WriteLine(text);
+}
+
+using var sigterm = logFile is null ? null : System.Runtime.InteropServices.PosixSignalRegistration.Create(
+    System.Runtime.InteropServices.PosixSignal.SIGTERM, _ =>
+    {
+        Log("INFO", "Stopping server");
+        Environment.Exit(0);
+    });
 
 // ── Boot ─────────────────────────────────────────────────────────────────
 Log("INFO", "Starting minecraft server version 1.21.4");

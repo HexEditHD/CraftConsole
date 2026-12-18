@@ -5,6 +5,15 @@ import { h, icon, toast, confirmDialog } from '../ui.js';
 import { api } from '../api.js';
 import { state } from '../store.js';
 
+export async function restartServer() {
+  if (!await confirmDialog('Restart server', 'Restart the Minecraft server now? Connected players will be disconnected.', { okLabel: 'Restart' }))
+    return;
+  try {
+    toast('Restarting server…');
+    await api.post('/api/server/restart');
+  } catch (err) { toast(err.message, 'err'); }
+}
+
 export function createServerControls() {
   const toggleIcon = h('span', {});
   const toggleLabel = h('span', {}, 'Start');
@@ -14,7 +23,7 @@ export function createServerControls() {
   }, toggleIcon, toggleLabel);
 
   const btnRestart = h('button', {
-    class: 'btn icon-only', title: 'Restart', 'aria-label': 'Restart server', onclick: restart,
+    class: 'btn icon-only', title: 'Restart', 'aria-label': 'Restart server', onclick: restartServer,
   }, icon('restart'));
 
   const el = h('div', { class: 'controls' }, toggleBtn, btnRestart);
@@ -40,15 +49,6 @@ export function createServerControls() {
     } catch (err) { toast(err.message, 'err'); }
   }
 
-  async function restart() {
-    if (!await confirmDialog('Restart server', 'Restart the Minecraft server now?', { okLabel: 'Restart' }))
-      return;
-    try {
-      toast('Restarting server…');
-      await api.post('/api/server/restart');
-    } catch (err) { toast(err.message, 'err'); }
-  }
-
   function sync() {
     const s = state.status;
     const status = s?.status ?? 'Stopped';
@@ -68,7 +68,10 @@ export function createServerControls() {
     btnRestart.disabled = !running || !caps.canRestart;
     btnRestart.title = caps.canRestart
       ? 'Restart'
-      : 'This server is connected over RCON and can’t be restarted from here';
+      : s?.attached
+        ? 'The panel didn’t start this server and can’t stop it — stop it from where it was started'
+        : 'This server is connected over RCON and can’t be restarted from here';
+    toggleBtn.title = running && !caps.canStop ? btnRestart.title : '';
   }
 
   sync();

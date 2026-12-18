@@ -101,7 +101,7 @@ public sealed class ServerProcessManager : IMinecraftServer
 
         try
         {
-            process.Start();
+            ConsolePipe.Start(process); // so a later panel can still send commands
             process.StandardInput.AutoFlush = true;
             process.BeginOutputReadLine();
             process.BeginErrorReadLine();

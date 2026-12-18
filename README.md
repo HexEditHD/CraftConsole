@@ -132,6 +132,34 @@ console, players and status regardless of which one you're currently viewing. Th
 the title bar shows every profile's live status and changes which one the rest of the panel
 displays.
 
+### Servers that are already running
+
+If a Minecraft server is still running when the panel starts, after a reinstall or a crash of the
+panel for example, you don't have to stop it:
+
+- If a profile already uses that server's folder, the panel reconnects to it by itself.
+- Otherwise **Server** lists it under *Already running on this machine*. **Create profile** fills
+  in the JAR, folder, Java, memory and JVM options from the running process.
+
+You get the console (read from the server's log), players, statistics and files. Whether you can
+send commands depends on how the server was started:
+
+- **By this panel:** yes. Its command input stays open after the panel is gone, and the new panel
+  picks it up directly.
+- **Any other way** (a terminal, or an older version of the panel): only if RCON is on in that
+  server's `server.properties`. Otherwise you can only watch it until it has been started from the
+  panel once. On Linux, restarting it from the panel does that; on Windows, stop it where it was
+  started, then start it from the panel.
+
+The panel never force-kills a server it connected to this way, and leaves it running when the panel
+closes. Servers a panel started itself are still stopped when that panel closes normally.
+
+The `.deb` service works the same way: if the panel crashes, systemd restarts it and it reconnects.
+A server it reconnected to also keeps running through `systemctl stop craftconsole`, so stop it from
+the panel first if you want it down.
+
+The panel can only do this for servers running under its own user account and started with `-jar`.
+
 ---
 
 ## Attaching to a server via RCON

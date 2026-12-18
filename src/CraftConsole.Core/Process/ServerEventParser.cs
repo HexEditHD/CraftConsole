@@ -16,8 +16,9 @@ public static class ServerEventParser
     private static readonly Regex PlayerLogin = new(
         @"^(?<name>\w+)\[/(?<ip>.+):\d+\] logged in", RegexOptions.Compiled);
     // \s*$ instead of $ so trailing \r or spaces don't break the match
-    private static readonly Regex PlayerJoin  = new(@"^(?<name>\w+) joined the game\s*$", RegexOptions.Compiled);
-    private static readonly Regex PlayerLeave = new(@"^(?<name>\w+) left the game\s*$",  RegexOptions.Compiled);
+    // Minecraft 26.x prefixes these two with "System chat: ".
+    private static readonly Regex PlayerJoin  = new(@"^(?:System chat: )?(?<name>\w+) joined the game\s*$", RegexOptions.Compiled);
+    private static readonly Regex PlayerLeave = new(@"^(?:System chat: )?(?<name>\w+) left the game\s*$",  RegexOptions.Compiled);
     private static readonly Regex PlayerChat  = new(@"^<(?<name>\w+)> (?<msg>.+)$", RegexOptions.Compiled);
     // Anchored. Unanchored, a player chatting "Done (1.0s)!" flipped a Starting
     // server to Running; the same trick faked overload warnings.

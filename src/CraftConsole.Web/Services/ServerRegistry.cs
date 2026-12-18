@@ -1,3 +1,6 @@
+using CraftConsole.Core.Models;
+using CraftConsole.Core.Servers;
+
 namespace CraftConsole.Web.Services;
 
 /// <summary>
@@ -16,6 +19,7 @@ public sealed class ServerRegistry
     private readonly HttpClient _http;
     private readonly ILoggerFactory _loggerFactory;
     private readonly RconSecretStore _secrets;
+    private readonly RunningServerDetector? _detector;
 
     private readonly object _lock = new();
     private readonly Dictionary<Guid, ServerSupervisor> _supervisors = [];
@@ -29,8 +33,9 @@ public sealed class ServerRegistry
 
     public ServerRegistry(
         EventBroker broker, SettingsHolder settings, HttpClient http,
-        ILoggerFactory loggerFactory, RconSecretStore secrets)
+        ILoggerFactory loggerFactory, RconSecretStore secrets, RunningServerDetector? detector = null)
     {
+        _detector = detector;
         _broker = broker;
         _settings = settings;
         _http = http;
@@ -46,12 +51,33 @@ public sealed class ServerRegistry
             if (_supervisors.TryGetValue(serverId, out var existing)) return existing;
 
             var supervisor = new ServerSupervisor(
-                serverId, _broker, _settings, _http, _loggerFactory.CreateLogger<ServerSupervisor>(), _secrets);
+                serverId, _broker, _settings, _http, _loggerFactory.CreateLogger<ServerSupervisor>(), _secrets, FindRunning);
             _supervisors[serverId] = supervisor;
             SupervisorCreated?.Invoke(supervisor);
             return supervisor;
         }
     }
+
+    /// <summary>The server whose process this is, if any supervisor already has it.</summary>
+    public ServerSupervisor? OwnerOf(int pid) => All().FirstOrDefault(s => s.ProcessId == pid);
+
+    /// <summary>The server already running in a profile's folder, or null.</summary>
+    private RunningServer? FindRunning(ServerProfile profile)
+    {
+        if (_detector is null || FolderOf(profile) is not { } folder) return null;
+        if (_detector.FindIn(folder) is not { Problem: null } running) return null;
+
+        if (OwnerOf(running.Process.Pid) is { } owner)
+            throw new InvalidOperationException(
+                $"The server in this folder is already running under the profile \"{owner.ActiveProfile?.Name}\".");
+        return running;
+    }
+
+    /// <summary>A profile saved without a folder runs in its JAR's.</summary>
+    internal static string? FolderOf(ServerProfile profile)
+        => !string.IsNullOrWhiteSpace(profile.WorkingDirectory) ? profile.WorkingDirectory
+            : Path.GetDirectoryName(profile.JarPath) is { Length: > 0 } jarFolder ? jarFolder
+            : null;
 
     /// <summary>Null when this server has never been started — no live state to report.</summary>
     public ServerSupervisor? TryGet(Guid serverId)
