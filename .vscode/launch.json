@@ -4,24 +4,28 @@
   "version": "0.2.0",
   "configurations": [
     {
-      "name": "CraftConsole panel (HTTP)",
+      "name": "CraftConsole panel",
       "type": "coreclr",
       "request": "launch",
       "preLaunchTask": "build",
       // SelfContained=true makes the build emit a native app host per runtime
       // identifier; this is the linux-x64 one (WSL / x64 Linux).
       "program": "${workspaceFolder}/src/CraftConsole.Web/bin/Debug/net10.0/linux-x64/CraftConsole",
-      "args": ["--environment", "Development", "--no-browser", "--http"],
+      "args": ["--environment", "Development", "--no-browser"],
+      // Ignore launchSettings.json, which the debugger otherwise applies on its own: its
+      // applicationUrl becomes ASPNETCORE_URLS and overrides the panel's default address.
+      "launchSettingsProfile": null,
       // Development serves wwwroot from the content root, which is the working directory.
       "cwd": "${workspaceFolder}/src/CraftConsole.Web",
       "console": "internalConsole",
       "stopAtEntry": false,
-      // Opens the panel once Kestrel is listening. 127.0.0.1 rather than localhost:
+      // Opens the panel once Kestrel is listening. The certificate is self-signed, so the
+      // browser warns the first time. 127.0.0.1 rather than localhost:
       // from Windows, localhost tries IPv6 first, which the panel doesn't listen on.
       "serverReadyAction": {
         "action": "openExternally",
         "pattern": "Now listening on:\\s+https?://\\S+:([0-9]+)",
-        "uriFormat": "http://127.0.0.1:%s"
+        "uriFormat": "https://127.0.0.1:%s"
       }
     }
   ]
