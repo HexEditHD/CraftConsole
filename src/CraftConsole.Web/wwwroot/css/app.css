@@ -241,7 +241,7 @@ button, input, select, textarea { font: inherit; color: inherit; }
    is #page-title's job, which server it's a drawing OF is this one's. A
    dot rather than a full status-pill, since this sits beside readings that
    are about to repeat the same state in more detail. */
-#server-switch { position: relative; min-width: 0; border-left: 1px solid var(--rule); display: flex; align-items: center; }
+#server-switch { position: relative; min-width: 0; padding: 0 var(--s4); border-left: 1px solid var(--rule); display: flex; align-items: center; }
 .server-dot { width: 7px; height: 7px; flex-shrink: 0; border-radius: 50%; background: var(--n-300); }
 .server-dot.ok   { background: var(--good); }
 .server-dot.bad  { background: var(--bad); }
@@ -899,7 +899,7 @@ table.table { width: 100%; border-collapse: collapse; font-size: var(--t-sm); }
 @media (max-width: 1040px) {
   #titleblock { flex-wrap: wrap; }
   .tb-main { flex: 1 1 0; }
-  #server-switch { flex: 0 1 auto; max-width: 45%; padding: 0 var(--s4); }
+  #server-switch { flex: 0 1 auto; max-width: 45%; }
   .server-switch-menu { left: auto; right: var(--s4); }
   .readings { order: 3; flex: 1 0 100%; margin-left: 0; border-top: 1px solid var(--rule); }
   .reading { flex: 1 1 0; min-width: 0; padding: var(--s2) var(--s4); white-space: nowrap; }
