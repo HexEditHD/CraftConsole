@@ -262,7 +262,7 @@ export default {
                     { danger: true, okLabel: 'Deop' })) return;
                   opsAction('deop', entry.name, `Deopped ${entry.name}`);
                 },
-              }, 'Deop'))) : null)))));
+              }, 'Deop'))) : null))))));
         return;
       }
 
