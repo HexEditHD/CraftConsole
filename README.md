@@ -132,6 +132,22 @@ console, players and status regardless of which one you're currently viewing. Th
 the title bar shows every profile's live status and changes which one the rest of the panel
 displays.
 
+### Servers that are already running
+
+If a Minecraft server is still running when the panel starts, after a reinstall or a crash of the
+panel for example, you don't have to stop it:
+
+- If a profile already uses that server's folder, the panel reconnects to it by itself.
+- Otherwise **Server** lists it under *Already running on this machine*. **Create profile** fills
+  in the JAR, folder, Java, memory and JVM options from the running process.
+
+You get the console (read from the server's log), players, statistics and files. Commands need
+RCON to be on in that server's `server.properties`. Without it you can watch and, on Linux, stop or
+restart; after a restart from the panel it is an ordinary managed server. The panel never
+force-kills a server it connected to this way, and leaves it running when the panel closes.
+
+The panel can only do this for servers running under its own user account and started with `-jar`.
+
 ---
 
 ## Attaching to a server via RCON

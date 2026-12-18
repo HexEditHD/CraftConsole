@@ -233,6 +233,9 @@ public static class PlayersApi
                 Message = "The server must be running to change the whitelist."
             });
 
+        if (!sup.Capabilities.CanSendCommands)
+            return Results.BadRequest(new { Message = ServerSupervisor.NoCommandsReason });
+
         await sup.SendCommandAsync(command);
         return Results.NoContent();
     }
@@ -247,6 +250,9 @@ public static class PlayersApi
         // Like the whitelist, ops change through the server so ops.json stays in sync.
         if (sup.Status is not (ServerStatus.Running or ServerStatus.Starting))
             return Results.BadRequest(new { Message = "The server must be running to change operators." });
+
+        if (!sup.Capabilities.CanSendCommands)
+            return Results.BadRequest(new { Message = ServerSupervisor.NoCommandsReason });
 
         await sup.SendCommandAsync($"{verb} {target.Trim()}");
         return Results.NoContent();
@@ -267,6 +273,9 @@ public static class PlayersApi
         var command = string.IsNullOrWhiteSpace(reason)
             ? $"{verb} {target}"
             : $"{verb} {target} {reason.Trim()}";
+
+        if (!sup.Capabilities.CanSendCommands)
+            return Results.BadRequest(new { Message = ServerSupervisor.NoCommandsReason });
 
         await sup.SendCommandAsync(command);
         return Results.NoContent();

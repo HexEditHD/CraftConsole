@@ -68,7 +68,10 @@ export function createServerControls() {
     btnRestart.disabled = !running || !caps.canRestart;
     btnRestart.title = caps.canRestart
       ? 'Restart'
-      : 'This server is connected over RCON and can’t be restarted from here';
+      : s?.attached
+        ? 'The panel didn’t start this server and can’t stop it — stop it from where it was started'
+        : 'This server is connected over RCON and can’t be restarted from here';
+    toggleBtn.title = running && !caps.canStop ? btnRestart.title : '';
   }
 
   sync();

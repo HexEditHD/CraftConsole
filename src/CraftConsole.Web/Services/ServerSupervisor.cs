@@ -28,6 +28,7 @@ public sealed partial class ServerSupervisor : IAsyncDisposable
     private readonly HttpClient _http;
     private readonly ILogger<ServerSupervisor> _log;
     private readonly RconSecretStore _secrets;
+    private readonly Func<ServerProfile, RunningServer?>? _findRunning;
 
     private readonly object _lock = new();
 
@@ -87,8 +88,18 @@ public sealed partial class ServerSupervisor : IAsyncDisposable
     // Derived from the active profile rather than _server, so it is available
     // before a connection exists too — the UI needs to know a not-yet-started
     // RCON profile can't be restarted just as much as a connected one.
+    // An attached server is the exception: what it allows depends on that process.
     public ServerCapabilities Capabilities =>
-        ActiveProfile?.Mode == ConnectionMode.Rcon ? ServerCapabilities.Rcon : ServerCapabilities.Managed;
+        IsAttached ? _server!.Capabilities
+        : ActiveProfile?.Mode == ConnectionMode.Rcon ? ServerCapabilities.Rcon : ServerCapabilities.Managed;
+
+    /// <summary>
+    /// True while following a local server the panel did not launch. Once that stops,
+    /// the profile is an ordinary managed one again and Start launches it normally.
+    /// </summary>
+    public bool IsAttached =>
+        _server is AttachedMinecraftServer
+        && Status is ServerStatus.Starting or ServerStatus.Running or ServerStatus.Stopping;
 
     /// <summary>
     /// Null when the active profile has a local server directory to read —
@@ -109,8 +120,9 @@ public sealed partial class ServerSupervisor : IAsyncDisposable
 
     public ServerSupervisor(
         Guid serverId, EventBroker broker, SettingsHolder settings, HttpClient http, ILogger<ServerSupervisor> log,
-        RconSecretStore secrets)
+        RconSecretStore secrets, Func<ServerProfile, RunningServer?>? findRunning = null)
     {
+        _findRunning = findRunning;
         ServerId = serverId;
         _broker = broker;
         _settings = settings;
@@ -139,6 +151,10 @@ public sealed partial class ServerSupervisor : IAsyncDisposable
                 throw new InvalidOperationException("The server is already running.");
 
             await DisposeServerAsync();
+
+            // Already running in this folder, left over from an earlier panel or started by
+            // hand: take it on. A second copy would only fail on the world lock.
+            var running = profile.Mode == ConnectionMode.Managed ? _findRunning?.Invoke(profile) : null;
             _reachedRunning = false;
 
             lock (_lock)
@@ -157,20 +173,24 @@ public sealed partial class ServerSupervisor : IAsyncDisposable
             if (profile.Mode == ConnectionMode.Managed && !IsEulaAccepted(profile.WorkingDirectory))
                 lock (_lock) _eulaRequired = true;
 
-            var server = await CreateServerAsync(profile);
+            var server = running is not null
+                ? new AttachedMinecraftServer(profile, running)
+                : await CreateServerAsync(profile);
             _consoleSub = server.ConsoleOutput.Subscribe(OnConsoleEntry);
             _statusSub = server.StatusChanged.Subscribe(OnStatusChanged);
             _server = server;
 
-            AppendEntry(new ConsoleEntry(
-                DateTimeOffset.Now,
-                Raw: $"— starting \"{profile.Name}\" —",
-                Message: $"— starting \"{profile.Name}\" —",
-                Level: ConsoleEntryLevel.Input));
+            var opening = running is null
+                ? $"— starting \"{profile.Name}\" —"
+                : $"— \"{profile.Name}\" is already running (process {running.Process.Pid}), connecting to it —";
+            var openingEntry = new ConsoleEntry(
+                DateTimeOffset.Now, Raw: opening, Message: opening, Level: ConsoleEntryLevel.Input);
+            AppendEntry(openingEntry);
 
             try
             {
                 await server.StartAsync(ct);
+                if (server is AttachedMinecraftServer attached) LoadHistory(attached.History, openingEntry);
             }
             catch (Exception ex)
             {
@@ -191,6 +211,52 @@ public sealed partial class ServerSupervisor : IAsyncDisposable
         }
     }
 
+    /// <summary>
+    /// Catches up on a server that was running before the panel attached. Kept out of the
+    /// live pipeline: replaying old joins, crashes and chat there would fire scheduled
+    /// tasks and raise issues for things that happened hours ago.
+    /// </summary>
+    private void LoadHistory(IReadOnlyList<ConsoleEntry> history, ConsoleEntry before)
+    {
+        var online = new Dictionary<string, Player>();
+        var version = "";
+        foreach (var entry in history)
+        {
+            if (VersionPattern().Match(entry.Message) is { Success: true } vm) version = vm.Groups["ver"].Value;
+            switch (ServerEventParser.TryParse(entry))
+            {
+                case PlayerJoinedEvent { Player: var joined }:
+                    // Logged as two lines, only one of which has the address.
+                    var known = online.GetValueOrDefault(joined.Username);
+                    online[joined.Username] = new Player
+                    {
+                        Username = joined.Username,
+                        IpAddress = joined.IpAddress ?? known?.IpAddress,
+                        JoinedAt = known?.JoinedAt ?? entry.Timestamp,
+                    };
+                    break;
+                case PlayerLeftEvent left:
+                    online.Remove(left.Username);
+                    break;
+            }
+        }
+
+        lock (_lock)
+        {
+            _serverVersion = version;
+            // Output may already be arriving live; history goes ahead of it.
+            _console.InsertRange(Math.Max(0, _console.IndexOf(before)), history);
+            var max = Math.Max(100, _settings.Current.MaxConsoleLines);
+            if (_console.Count > max) _console.RemoveRange(0, _console.Count - max);
+        }
+        foreach (var player in online.Values) HandleGameEvent(new PlayerJoinedEvent(player));
+
+        // One nudge to re-read the console, rather than thousands of line events that
+        // would overflow each client's queue.
+        _broker.Publish("console-history", ServerId, new { });
+        PublishStatus();
+    }
+
     public async Task StopAsync(CancellationToken ct = default)
     {
         CancelPendingRestart();
@@ -204,8 +270,10 @@ public sealed partial class ServerSupervisor : IAsyncDisposable
 
         if (!Capabilities.CanRestart)
             throw new InvalidOperationException(
-                "This server is connected over RCON and can't be restarted from here — " +
-                "the panel doesn't own the process, only the server itself can bring it back.");
+                IsAttached
+                    ? "The panel didn't start this server and has no way to stop it, so it can't restart it."
+                    : "This server is connected over RCON and can't be restarted from here — " +
+                      "the panel doesn't own the process, only the server itself can bring it back.");
 
         await StopAsync(ct);
         await Task.Delay(TimeSpan.FromSeconds(3), ct);
@@ -267,6 +335,13 @@ public sealed partial class ServerSupervisor : IAsyncDisposable
             return;
         }
 
+        if (!Capabilities.CanSendCommands)
+        {
+            AppendEntry(new ConsoleEntry(
+                DateTimeOffset.Now, Raw: NoCommandsReason, Message: NoCommandsReason, Level: ConsoleEntryLevel.Warn));
+            return;
+        }
+
         var reply = await _server.SendCommandAsync(cmd.StartsWith('/') ? cmd[1..] : cmd, ct);
 
         // A managed process's reply arrives later through ConsoleOutput and lands
@@ -278,6 +353,10 @@ public sealed partial class ServerSupervisor : IAsyncDisposable
                 OnConsoleEntry(new ConsoleEntry(DateTimeOffset.Now, Raw: line, Message: line, Level: ConsoleEntryLevel.Info));
         }
     }
+
+    public const string NoCommandsReason =
+        "This server was started outside this panel session and RCON is off, so it can't receive commands. " +
+        "Stop it and start it again from the panel to get full control.";
 
     public async Task AcceptEulaAsync(CancellationToken ct = default)
     {
@@ -364,6 +443,7 @@ public sealed partial class ServerSupervisor : IAsyncDisposable
                 EulaRequired = _eulaRequired,
                 Profile = ActiveProfile,
                 Capabilities,
+                Attached = IsAttached,
             };
         }
     }
@@ -554,7 +634,7 @@ public sealed partial class ServerSupervisor : IAsyncDisposable
     {
         if (status == ServerStatus.Running)
         {
-            _startedAt = DateTimeOffset.UtcNow;
+            _startedAt = (_server as AttachedMinecraftServer)?.StartedAt ?? DateTimeOffset.UtcNow;
             _reachedRunning = true;
         }
 
@@ -782,12 +862,13 @@ public sealed partial class ServerSupervisor : IAsyncDisposable
     public async ValueTask DisposeAsync()
     {
         CancelPendingRestart();
-        // Only a managed process is the panel's to shut down. Auto-stopping here
+        // Only a managed process this panel launched is the panel's to shut down. Auto-stopping here
         // would be wrong for RCON — it would shut down someone else's running
         // server as a side effect of the panel itself closing, or of the operator
         // simply switching to a different profile (StartAsync routes through
         // DisposeServerAsync below for that too).
-        if (ActiveProfile?.Mode == ConnectionMode.Managed
+        // An attached one is left running too: it outlived one panel already.
+        if (ActiveProfile?.Mode == ConnectionMode.Managed && !IsAttached
             && Status is ServerStatus.Running or ServerStatus.Starting)
         {
             try { await StopAsync(); }

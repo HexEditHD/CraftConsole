@@ -94,6 +94,10 @@ export default {
       class: 'hint', style: { padding: '6px 10px', display: 'none', borderBottom: '1px solid var(--rule)' },
     }, 'RCON transcript — command replies and player join/leave only, not the full server log.');
 
+    const attachedNote = h('div', {
+      class: 'hint', style: { padding: '6px 10px', display: 'none', borderBottom: '1px solid var(--rule)' },
+    }, 'This server was already running when the panel connected, and RCON is off, so you can watch it but not send commands. Stop it and start it again from here to get full control.');
+
     const toBottom = () => { log.scrollTop = log.scrollHeight; };
     const nearBottom = () => log.scrollHeight - log.scrollTop - log.clientHeight < 60;
 
@@ -125,6 +129,7 @@ export default {
       h('div', { class: 'console-main' },
         h('div', { class: 'console-bar' }, seg, h('div', { class: 'console-search' }, icon('search'), searchInput), followBtn, clearBtn),
         rconNote,
+        attachedNote,
         h('div', { style: { position: 'relative', flex: '1', minHeight: '0', display: 'flex', flexDirection: 'column' } }, log, jump),
         h('div', { class: 'composer' }, suggest.el, h('span', { class: 'caret' }, '>'), input, sendBtn)),
       railPanel));
@@ -190,6 +195,10 @@ export default {
     function syncCaps() {
       const hasStream = state.status?.capabilities?.hasConsoleStream ?? true;
       rconNote.style.display = hasStream ? 'none' : '';
+      const canSend = state.status?.capabilities?.canSendCommands ?? true;
+      attachedNote.style.display = canSend ? 'none' : '';
+      input.disabled = sendBtn.disabled = !canSend;
+      for (const chip of railPanel.querySelectorAll('.chip-cmd')) chip.disabled = !canSend;
     }
 
     function flush() {

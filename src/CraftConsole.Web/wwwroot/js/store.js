@@ -132,6 +132,19 @@ export async function initStore() {
     emit('store:console-cleared');
   });
 
+  // The panel connected to a server that was already running and loaded its
+  // earlier output, which isn't sent line by line.
+  on('console-history', async payload => {
+    if (payload.serverId !== state.currentServerId) return;
+    try {
+      const entries = await api.get('/api/console');
+      if (payload.serverId !== state.currentServerId) return;
+      state.consoleEntries = entries ?? [];
+      capConsole();
+      emit('store:console-cleared');
+    } catch { /* the next full load picks it up */ }
+  });
+
   on('players', p => {
     if (p.serverId !== state.currentServerId) return;
     state.players = p.players ?? [];

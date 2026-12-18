@@ -381,6 +381,7 @@ public static class ServerApi
         EulaRequired = false,
         Profile = (ServerProfile?)null,
         Capabilities = Core.Servers.ServerCapabilities.Managed,
+        Attached = false,
     };
 
     /// <summary>
