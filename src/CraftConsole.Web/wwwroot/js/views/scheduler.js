@@ -3,6 +3,7 @@ import { h, icon, toast, confirmDialog, modal } from '../ui.js';
 import { api } from '../api.js';
 import { on } from '../bus.js';
 import { state } from '../store.js';
+import { commandSuggest } from '../components/command-suggest.js';
 
 const TRIGGERS = [
   ['Interval', 'Every N seconds', 'Seconds between runs, e.g. 1800'],
@@ -12,7 +13,7 @@ const TRIGGERS = [
 ];
 
 const ACTIONS = [
-  ['SendCommand', 'Run command', 'Console command, e.g. save-all'],
+  ['SendCommand', 'Run command', 'Console command, e.g. save-all — suggestions appear as you type, Tab to accept'],
   ['BroadcastMessage', 'Broadcast message', 'Message shown to all players'],
   ['RestartServer', 'Restart server', 'Warn players this many seconds before (0–3600, optional)'],
   ['RunBackup', 'Run backup job', ''],
@@ -192,6 +193,12 @@ export default {
           }, s.name))),
       };
 
+      // The value field is shared by several actions; only commands autocomplete.
+      const isCommand = () => f.actionType.value === 'SendCommand';
+      const suggest = commandSuggest(f.actionValue, { bare: true, enabled: isCommand });
+      f.actionValue.addEventListener('keydown', suggest.handleKey);
+      const actionValueRow = h('div', { class: 'suggest-wrap' }, suggest.el, f.actionValue);
+
       // Day chips for daily tasks; none selected means every day.
       const pickedDays = new Set(task?.daysOfWeek ?? []);
       const dayRow = h('div', { class: 'quick-chips', style: { marginTop: '6px' } },
@@ -224,7 +231,7 @@ export default {
         if (f.triggerType.value === 'PlayerJoin' && ['SendCommand', 'BroadcastMessage'].includes(f.actionType.value))
           actHint += ' Use {player} for the joining player’s name.';
         actionHint.textContent = actHint;
-        f.actionValue.style.display = !isBackup && act?.[2] ? '' : 'none';
+        actionValueRow.style.display = !isBackup && act?.[2] ? '' : 'none';
         f.backupJob.style.display = isBackup ? '' : 'none';
       };
       f.triggerType.addEventListener('change', syncHints);
@@ -237,7 +244,7 @@ export default {
           h('div', { class: 'field' }, h('label', {}, 'Name'), f.name),
           h('div', { class: 'field' }, h('label', {}, 'Server'), f.server),
           h('div', { class: 'field' }, h('label', {}, 'Trigger'), f.triggerType, f.triggerValue, triggerHint, dayRow, dayHint),
-          h('div', { class: 'field' }, h('label', {}, 'Action'), f.actionType, f.actionValue, f.backupJob, actionHint)),
+          h('div', { class: 'field' }, h('label', {}, 'Action'), f.actionType, actionValueRow, f.backupJob, actionHint)),
         actions: [
           { label: 'Cancel', kind: 'ghost' },
           {

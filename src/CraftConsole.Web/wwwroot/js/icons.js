@@ -18,6 +18,7 @@ const P = {
   stop:      '<rect x="6" y="6" width="12" height="12" rx="1"/>',
   restart:   '<path d="M3 12a9 9 0 1 0 2.75-6.5L3 8"/><path d="M3 3.5V8h4.5"/>',
   power:     '<path d="M18 6.5a8.5 8.5 0 1 1-12 0"/><path d="M12 2.5V12"/>',
+  more:      '<circle cx="5.5" cy="12" r="1.25"/><circle cx="12" cy="12" r="1.25"/><circle cx="18.5" cy="12" r="1.25"/>',
   plus:      '<path d="M12 4.5v15"/><path d="M4.5 12h15"/>',
   trash:     '<path d="M4 6.5h16"/><path d="M6.5 6.5v13a1 1 0 0 0 1 1h9a1 1 0 0 0 1-1v-13"/><path d="M9.5 6.5v-3h5v3"/><path d="M10 11v5.5"/><path d="M14 11v5.5"/>',
   x:         '<path d="M5.5 5.5 18.5 18.5"/><path d="M18.5 5.5 5.5 18.5"/>',

@@ -33,11 +33,11 @@ const NAV_GROUPS = [
   { label: 'Automate',  ids: ['backups', 'scheduler', 'settings'] },
 ];
 
-// The phone bar can't hold ten destinations. Admins get the canonical five;
-// an Operator would have two dead admin-only tabs there, so they get the
-// next-most-useful non-gated destinations instead.
-const PHONE_ADMIN    = ['console', 'dashboard', 'players', 'server', 'settings'];
-const PHONE_OPERATOR = ['console', 'dashboard', 'players', 'issues', 'backups'];
+// The phone bar can't hold ten destinations: these get a tab and everything else
+// the user may open sits behind "More". Operators can't open Server, so Issues
+// takes its place.
+const PHONE_ADMIN    = ['console', 'dashboard', 'players', 'server'];
+const PHONE_OPERATOR = ['console', 'dashboard', 'players', 'issues'];
 
 let activeCleanup = null;
 let navBadges = [];
@@ -66,35 +66,60 @@ function buildNav() {
       }, icon(route.icon), h('span', {}, route.title));
 
       if (route.id === 'issues') {
-        const badge = h('span', { class: 'count', style: { display: 'none' } }, '0');
-        navBadges.push(badge);
-        item.append(badge);
+        item.append(issueBadge());
       }
       nav.append(item);
     }
   }
 }
 
+function issueBadge() {
+  const badge = h('span', { class: 'count', style: { display: 'none' } }, '0');
+  navBadges.push(badge);
+  return badge;
+}
+
 function buildPhoneNav() {
   const nav = document.getElementById('mobile-nav');
-  nav.innerHTML = '';
-  const ids = isAdmin() ? PHONE_ADMIN : PHONE_OPERATOR;
+  const more = document.getElementById('mobile-more');
+  const admin = isAdmin();
+  const tabs = admin ? PHONE_ADMIN : PHONE_OPERATOR;
+  const rest = NAV_GROUPS.flatMap(g => g.ids)
+    .filter(id => !tabs.includes(id) && (admin || !ADMIN_ONLY_VIEWS.has(id)));
+  const find = id => ROUTES.find(r => r.id === id);
 
-  for (const id of ids) {
-    const route = ROUTES.find(r => r.id === id);
-    if (!route) continue;
-    const item = h('button', {
+  const moreBtn = h('button', {
+    class: 'mnav-item', id: 'mnav-more', 'aria-expanded': 'false', 'aria-controls': 'mobile-more',
+    onclick: () => setOpen(!more.classList.contains('open')),
+  }, icon('more'), h('span', { class: 'lbl' }, 'More'), rest.includes('issues') ? issueBadge() : null);
+
+  nav.replaceChildren(
+    ...tabs.map(find).map(route => h('button', {
       class: 'mnav-item', id: `mnav-${route.id}`,
       onclick: () => { location.hash = `#/${route.id}`; },
-    }, icon(route.icon), h('span', { class: 'lbl' }, route.title));
+    }, icon(route.icon), h('span', { class: 'lbl' }, route.title), route.id === 'issues' ? issueBadge() : null)),
+    moreBtn);
 
-    if (route.id === 'issues') {
-      const badge = h('span', { class: 'count', style: { display: 'none' } }, '0');
-      navBadges.push(badge);
-      item.append(badge);
-    }
-    nav.append(item);
+  more.replaceChildren(
+    ...rest.map(find).map(route => h('button', {
+      class: 'nav-item', id: `more-${route.id}`,
+      onclick: () => { setOpen(false); location.hash = `#/${route.id}`; },
+    }, icon(route.icon), h('span', {}, route.title), route.id === 'issues' ? issueBadge() : null)),
+    h('button', { class: 'nav-item signout', onclick: signOut }, icon('power'), h('span', {}, 'Sign out')));
+
+  function setOpen(open) {
+    more.classList.toggle('open', open);
+    moreBtn.setAttribute('aria-expanded', String(open));
   }
+  document.addEventListener('click', e => {
+    if (!more.contains(e.target) && !moreBtn.contains(e.target)) setOpen(false);
+  });
+  document.addEventListener('keydown', e => {
+    if (e.key !== 'Escape' || !more.classList.contains('open')) return;
+    setOpen(false);
+    moreBtn.focus();
+  });
+  window.addEventListener('hashchange', () => setOpen(false));
 }
 
 function syncIssueBadges() {
@@ -126,7 +151,8 @@ function route() {
 
   document.querySelectorAll('.nav-item, .mnav-item').forEach(el => el.classList.remove('active'));
   document.getElementById(`nav-${view.id}`)?.classList.add('active');
-  document.getElementById(`mnav-${view.id}`)?.classList.add('active');
+  (document.getElementById(`mnav-${view.id}`) ?? document.getElementById('mnav-more'))?.classList.add('active');
+  document.getElementById(`more-${view.id}`)?.classList.add('active');
 
   document.getElementById('page-title').textContent = view.title;
   syncSubtitle(view);
@@ -225,14 +251,16 @@ function syncConn() {
 }
 
 // ── Sign out ────────────────────────────────────────────────────────────
+async function signOut() {
+  try { await api.post('/api/auth/logout'); } catch { /* clearing the cookie server-side is best-effort */ }
+  location.reload();
+}
+
 function buildSignOut() {
   const btn = document.getElementById('signout');
   btn.append(icon('power'));
   if (state.session) btn.title = `Signed in as ${state.session.username} (${state.session.role}) — click to sign out`;
-  btn.addEventListener('click', async () => {
-    try { await api.post('/api/auth/logout'); } catch { /* clearing the cookie server-side is best-effort */ }
-    location.reload();
-  });
+  btn.addEventListener('click', signOut);
 }
 
 // ── Boot ────────────────────────────────────────────────────────────────
