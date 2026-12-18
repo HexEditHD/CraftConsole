@@ -75,6 +75,32 @@ public sealed class RbacHttpTests : IAsyncDisposable
         Assert.True(res.IsSuccessStatusCode, await res.Content.ReadAsStringAsync());
     }
 
+    [Theory]
+    [InlineData("/api/players/op")]
+    [InlineData("/api/players/deop")]
+    [InlineData("/api/servers/00000000-0000-0000-0000-000000000001/players/op")]
+    [InlineData("/api/servers/00000000-0000-0000-0000-000000000001/players/deop")]
+    public async Task An_operator_is_forbidden_from_op_and_deop(string path)
+    {
+        var (_, op) = await _auth.CreateUserAsync("op", "operator-password-123", Role.Operator);
+        using var client = ClientFor(op!.Id);
+
+        var res = await client.PostAsJsonAsync(path, new { target = "Steve" });
+
+        Assert.Equal(HttpStatusCode.Forbidden, res.StatusCode);
+    }
+
+    [Fact]
+    public async Task An_operator_can_read_the_ops_list()
+    {
+        var (_, op) = await _auth.CreateUserAsync("op", "operator-password-123", Role.Operator);
+        using var client = ClientFor(op!.Id);
+
+        var res = await client.GetAsync("/api/players/ops");
+
+        Assert.True(res.IsSuccessStatusCode, await res.Content.ReadAsStringAsync());
+    }
+
     [Fact]
     public async Task An_admin_can_reach_both_tiers()
     {

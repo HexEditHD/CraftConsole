@@ -33,7 +33,7 @@ public static class SetupApi
                 {
                     p.Id, p.Name, p.Mode,
                     p.JarPath, p.WorkingDirectory, p.JavaPath, p.MinRamMb, p.MaxRamMb,
-                    p.MinecraftVersion, p.JvmArguments, p.Type,
+                    p.MinecraftVersion, p.JvmArguments, p.Type, p.AutoRestartOnCrash,
                     p.RconHost, p.RconPort,
                     HasRconPassword = hasPassword,
                 });
@@ -100,6 +100,11 @@ public static class SetupApi
 
         app.MapGet("/api/setup/java/versions", async (SetupService setup, CancellationToken ct) =>
             Results.Json(new { Versions = await setup.FetchJavaVersionsAsync(ct) }, Json.Options))
+            .RequireRole(Role.Admin);
+
+        // A null requirement means the version couldn't be interpreted.
+        app.MapGet("/api/setup/java/requirement", (ServerType type, string? version) =>
+            Results.Json(new { Requirement = JavaCompatibility.For(type, version) }, Json.Options))
             .RequireRole(Role.Admin);
 
         app.MapPost("/api/setup/java/download", (JavaDownloadRequest req, SetupService setup) =>

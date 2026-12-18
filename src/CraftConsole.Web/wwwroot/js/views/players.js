@@ -2,7 +2,7 @@
 import { h, icon, toast, promptReason, confirmDialog, timeAgo, emptyState } from '../ui.js';
 import { api } from '../api.js';
 import { on } from '../bus.js';
-import { state } from '../store.js';
+import { state, isAdmin } from '../store.js';
 import { usernameColor } from '../usercolor.js';
 
 export default {
@@ -16,6 +16,7 @@ export default {
     let banned = { available: true, reason: null, entries: [] };
     let bannedIps = { available: true, reason: null, entries: [] };
     let whitelist = { available: true, reason: null, entries: [], enabled: false };
+    let ops = { available: true, reason: null, entries: [] };
 
     const tabs = h('div', { class: 'seg', style: { width: 'fit-content', marginBottom: 'var(--s3)' } });
     const body = h('div');
@@ -24,6 +25,7 @@ export default {
     const TABS = [
       ['online', 'Online'],
       ['whitelist', 'Whitelist'],
+      ['ops', 'Operators'],
       ['banned', 'Banned players'],
       ['banned-ips', 'Banned IPs'],
     ];
@@ -31,6 +33,7 @@ export default {
     const tabCount = id => ({
       online: state.players.length,
       whitelist: whitelist.entries.length,
+      ops: ops.entries.length,
       banned: banned.entries.length,
       'banned-ips': bannedIps.entries.length,
     })[id] ?? 0;
@@ -47,16 +50,19 @@ export default {
     }
 
     async function loadBanLists() {
-      const [b, ips, wl] = await Promise.allSettled([
+      const [b, ips, wl, op] = await Promise.allSettled([
         api.get('/api/players/banned'),
         api.get('/api/players/banned-ips'),
         api.get('/api/players/whitelist'),
+        api.get('/api/players/ops'),
       ]);
       banned = b.status === 'fulfilled' ? b.value : { available: true, reason: null, entries: [] };
       bannedIps = ips.status === 'fulfilled' ? ips.value : { available: true, reason: null, entries: [] };
       whitelist = wl.status === 'fulfilled' ? wl.value : { available: true, reason: null, entries: [], enabled: false };
+      ops = op.status === 'fulfilled' ? op.value : { available: true, reason: null, entries: [] };
       buildTabs();
-      if (tab !== 'online') buildBody();
+      // The Online tab too: its Op/Deop buttons follow ops.json.
+      buildBody();
     }
 
     async function whitelistAction(path, body, successMessage) {
@@ -68,9 +74,44 @@ export default {
       } catch (err) { toast(err.message, 'err'); }
     }
 
+    async function opsAction(verb, target, successMessage) {
+      try {
+        await api.post(`/api/players/${verb}`, { target });
+        toast(successMessage);
+        // The server rewrites ops.json; give it a moment before re-reading.
+        setTimeout(loadBanLists, 700);
+      } catch (err) { toast(err.message, 'err'); }
+    }
+
     function avatarCell(username, colorHex) {
       const avatar = h('span', { class: 'avatar sm', style: { background: colorHex } }, username[0]?.toUpperCase() ?? '?');
       return h('span', { class: 'player-cell' }, avatar, username);
+    }
+
+    /**
+     * Op/Deop for an online player. Admins only, matching the API, since op is
+     * an in-game privilege escalation. Which one shows comes from ops.json; over
+     * RCON there's no ops.json to read, so only Op is offered.
+     */
+    function opButton(username) {
+      if (!isAdmin()) return null;
+      const isOp = ops.available
+        && ops.entries.some(e => e.name?.toLowerCase() === username.toLowerCase());
+
+      return h('button', {
+        class: isOp ? 'btn sm' : 'btn sm primary',
+        title: isOp ? `Remove ${username}’s operator rights` : `Give ${username} operator rights`,
+        onclick: async () => {
+          const ok = isOp
+            ? await confirmDialog('Remove operator', `Remove operator rights from “${username}”?`,
+                { danger: true, okLabel: 'Deop' })
+            : await confirmDialog('Make operator',
+                `Give “${username}” operator rights? They’ll be able to run any command in-game, including stopping the server.`,
+                { okLabel: 'Op' });
+          if (!ok) return;
+          opsAction(isOp ? 'deop' : 'op', username, isOp ? `Deopped ${username}` : `Opped ${username}`);
+        },
+      }, isOp ? 'Deop' : 'Op');
     }
 
     async function act(verb, target, withReason, confirmText) {
@@ -116,7 +157,8 @@ export default {
                 title: p.ipAddress ? 'Ban this player’s IP address' : 'IP address unknown for this connection',
                 disabled: !p.ipAddress,
                 onclick: () => act('ban-ip', p.ipAddress, true, 'Ban-IP reason (optional)'),
-              }, 'Ban IP')))))))));
+              }, 'Ban IP'),
+              opButton(p.username)))))))));
         return;
       }
 
@@ -166,6 +208,24 @@ export default {
                 'Start the server to change the whitelist — changes go through it so whitelist.json stays in sync.')
             : null));
 
+        // Players the server just refused, so adding one is a click rather than
+        // retyping a name off the "not white-listed" line in the console.
+        const rejected = whitelist.recentlyRejected ?? [];
+        if (rejected.length) {
+          body.append(h('div', { class: 'card', style: { marginBottom: 'var(--s3)' } },
+            h('div', { class: 'card-title' }, 'Recently turned away'),
+            h('div', { class: 'table-wrap' }, h('table', { class: 'table' },
+              h('tbody', {}, rejected.map(r => h('tr', {},
+                h('td', {}, avatarCell(r.username, usernameColor(r.username))),
+                h('td', { class: 'dim' }, timeAgo(r.at)),
+                h('td', {}, h('div', { class: 'actions' },
+                  h('button', {
+                    class: 'btn sm primary', disabled: !serverUp,
+                    title: serverUp ? '' : 'The server must be running',
+                    onclick: () => whitelistAction('add', { target: r.username }, `Whitelisted ${r.username} — they can join now`),
+                  }, icon('plus'), 'Add to whitelist'))))))))));
+        }
+
         if (!whitelist.available) {
           body.append(emptyState('info', 'List not shown', whitelist.reason));
           return;
@@ -193,6 +253,62 @@ export default {
                   whitelistAction('remove', { target: entry.name }, `Removed ${entry.name}`);
                 },
               }, 'Remove')))))))));
+        return;
+      }
+
+      if (tab === 'ops') {
+        const serverUp = ['Running', 'Starting'].includes(state.status?.status ?? 'Stopped');
+        const admin = isAdmin();
+
+        // Granting op is an in-game privilege escalation, so only admins get controls.
+        if (admin) {
+          const nameInput = h('input', {
+            class: 'input', placeholder: 'Player name', style: { maxWidth: '220px' },
+            onkeydown: e => { if (e.key === 'Enter') addOp(); },
+          });
+          const addOp = () => {
+            const name = nameInput.value.trim();
+            if (!name) return;
+            nameInput.value = '';
+            opsAction('op', name, `Opped ${name}`);
+          };
+          body.append(h('div', { class: 'card', style: { marginBottom: 'var(--s3)' } },
+            h('div', { style: { display: 'flex', gap: '8px', alignItems: 'center' } },
+              nameInput,
+              h('button', { class: 'btn sm primary', disabled: !serverUp, onclick: addOp },
+                icon('plus'), 'Op')),
+            !serverUp
+              ? h('div', { class: 'hint', style: { marginTop: '10px' } },
+                  'Start the server to change operators — changes go through it so ops.json stays in sync.')
+              : null));
+        }
+
+        if (!ops.available) {
+          body.append(emptyState('info', 'List not shown', ops.reason));
+          return;
+        }
+        if (!ops.entries.length) {
+          body.append(emptyState('users', 'No operators',
+            admin ? 'Op a player above to give them in-game admin rights.' : 'No players have operator rights on this server.'));
+          return;
+        }
+
+        body.append(h('div', { class: 'table-wrap' }, h('table', { class: 'table' },
+          h('thead', {}, h('tr', {},
+            h('th', {}, 'Player'), h('th', {}, 'Level'), admin ? h('th', {}) : null)),
+          h('tbody', {}, ops.entries.map(entry => h('tr', {},
+            h('td', {}, avatarCell(entry.name, usernameColor(entry.name))),
+            h('td', { class: 'mono' }, String(entry.level)),
+            admin ? h('td', {}, h('div', { class: 'actions' },
+              h('button', {
+                class: 'btn sm danger', disabled: !serverUp,
+                onclick: async () => {
+                  if (!await confirmDialog('Remove operator',
+                    `Remove operator rights from “${entry.name}”?`,
+                    { danger: true, okLabel: 'Deop' })) return;
+                  opsAction('deop', entry.name, `Deopped ${entry.name}`);
+                },
+              }, 'Deop'))) : null))))));
         return;
       }
 
@@ -249,6 +365,10 @@ export default {
       on('store:players', () => { buildTabs(); if (tab === 'online') buildBody(); }),
       // Enable/disable and the "server must be running" hints depend on status.
       on('store:status', () => { if (tab === 'whitelist') buildBody(); }),
+      // A fresh refusal adds to "Recently turned away"; adding someone from the
+      // global toast changes the list. Both only matter for the server shown here.
+      on('whitelist-rejected', evt => { if (evt.serverId === state.currentServerId) loadBanLists(); }),
+      on('whitelist-changed', evt => { if (evt.serverId === state.currentServerId) setTimeout(loadBanLists, 700); }),
     ];
     return () => offs.forEach(off => off());
   },

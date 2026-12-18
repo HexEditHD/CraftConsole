@@ -36,7 +36,9 @@ public sealed class SchedulerService : BackgroundService
     // Tracks which servers' GameEvent this service has already hooked, so
     // SupervisorCreated firing for one already subscribed via All() at
     // construction can't double-subscribe it.
-    private readonly HashSet<Guid> _subscribedServers = [];
+    // Each handler is a per-supervisor closure carrying its server id (GameEvent
+    // itself has none), kept so Dispose can unsubscribe exactly what was added.
+    private readonly Dictionary<Guid, Action<ServerEvent>> _gameHandlers = [];
     private readonly object _subscribeLock = new();
 
     /// <summary>How often trigger conditions are evaluated.</summary>
@@ -61,11 +63,13 @@ public sealed class SchedulerService : BackgroundService
 
     private void SubscribeTo(ServerSupervisor supervisor)
     {
+        var serverId = supervisor.ServerId;
+        Action<ServerEvent> handler = evt => OnGameEvent(serverId, evt);
         lock (_subscribeLock)
         {
-            if (!_subscribedServers.Add(supervisor.ServerId)) return;
+            if (!_gameHandlers.TryAdd(serverId, handler)) return;
         }
-        supervisor.GameEvent += OnGameEvent;
+        supervisor.GameEvent += handler;
     }
 
     public List<ScheduledTask> Snapshot()
@@ -98,6 +102,7 @@ public sealed class SchedulerService : BackgroundService
             task.ActionType = updated.ActionType;
             task.ActionValue = updated.ActionValue;
             task.IsEnabled = updated.IsEnabled;
+            task.DaysOfWeek = updated.DaysOfWeek;
             ScheduleNextDue(task);
         }
         await SaveAndPublishAsync();
@@ -151,7 +156,8 @@ public sealed class SchedulerService : BackgroundService
         {
             List<ScheduledTask> due = [];
             var now = _time.GetUtcNow();
-            var minute = _time.GetLocalNow().ToString("HH:mm");
+            var localNow = _time.GetLocalNow();
+            var minute = localNow.ToString("HH:mm");
 
             lock (_lock)
             {
@@ -166,7 +172,8 @@ public sealed class SchedulerService : BackgroundService
                             break;
 
                         case TriggerType.TimeCron
-                            when minute != _lastCronMinute && task.TriggerValue.Trim() == minute:
+                            when minute != _lastCronMinute && task.TriggerValue.Trim() == minute
+                                 && (task.DaysOfWeek.Count == 0 || task.DaysOfWeek.Contains(localNow.DayOfWeek)):
                             due.Add(task);
                             break;
                     }
@@ -221,12 +228,14 @@ public sealed class SchedulerService : BackgroundService
         }
     }
 
-    private void OnGameEvent(ServerEvent evt)
+    private void OnGameEvent(Guid serverId, ServerEvent evt)
     {
         List<ScheduledTask> triggered;
         lock (_lock)
         {
-            triggered = _tasks.Where(t => t.IsEnabled && t.TriggerType switch
+            // A task only reacts to events from the server it targets.
+            var current = CurrentServerId();
+            triggered = _tasks.Where(t => t.IsEnabled && (t.ServerId ?? current) == serverId && t.TriggerType switch
             {
                 TriggerType.PlayerJoin => evt is PlayerJoinedEvent,
                 TriggerType.ServerReady => evt is ServerReadyEvent,
@@ -235,7 +244,7 @@ public sealed class SchedulerService : BackgroundService
         }
 
         foreach (var task in triggered)
-            _ = ExecuteTaskAsync(task);
+            _ = ExecuteTaskAsync(task, evt);
     }
 
     /// <summary>
@@ -254,7 +263,51 @@ public sealed class SchedulerService : BackgroundService
         return id is { } serverId ? _registry.GetOrCreate(serverId) : null;
     }
 
-    private async Task ExecuteTaskAsync(ScheduledTask task)
+    // Seconds-before-restart marks at which players are warned, largest first.
+    private static readonly int[] WarningMarks = [300, 60, 30, 10, 5, 4, 3, 2, 1];
+
+    /// <summary>
+    /// Replaces {player} with the joining player's name. A name carrying control
+    /// characters is refused rather than passed into a console command.
+    /// </summary>
+    private static string Substitute(string text, ServerEvent? trigger)
+    {
+        if (trigger is not PlayerJoinedEvent joined || !text.Contains("{player}")) return text;
+
+        var name = joined.Player.Username;
+        if (name.Any(char.IsControl))
+            throw new InvalidOperationException("The joining player's name contains invalid characters.");
+        return text.Replace("{player}", name);
+    }
+
+    private static string DescribeSeconds(int seconds) => seconds switch
+    {
+        60 => "1 minute",
+        > 60 when seconds % 60 == 0 => $"{seconds / 60} minutes",
+        1 => "1 second",
+        _ => $"{seconds} seconds",
+    };
+
+    /// <summary>
+    /// Warns players at each mark up to <paramref name="warnSeconds"/> before the
+    /// restart, sleeping on the injected clock so tests can drive it.
+    /// </summary>
+    private async Task WarnThenRestartAsync(ServerSupervisor supervisor, int warnSeconds)
+    {
+        var remaining = warnSeconds;
+        foreach (var mark in WarningMarks.Where(m => m <= warnSeconds))
+        {
+            await Task.Delay(TimeSpan.FromSeconds(remaining - mark), _time);
+            remaining = mark;
+            await supervisor.SendCommandAsync($"say Server restarting in {DescribeSeconds(mark)}");
+        }
+        if (remaining > 0)
+            await Task.Delay(TimeSpan.FromSeconds(remaining), _time);
+
+        await supervisor.RestartAsync();
+    }
+
+    private async Task ExecuteTaskAsync(ScheduledTask task, ServerEvent? trigger = null)
     {
         try
         {
@@ -265,13 +318,15 @@ public sealed class SchedulerService : BackgroundService
             switch (task.ActionType)
             {
                 case TaskActionType.SendCommand:
-                    await supervisor.SendCommandAsync(task.ActionValue);
+                    await supervisor.SendCommandAsync(Substitute(task.ActionValue, trigger));
                     break;
                 case TaskActionType.BroadcastMessage:
-                    await supervisor.SendCommandAsync($"say {task.ActionValue}");
+                    await supervisor.SendCommandAsync($"say {Substitute(task.ActionValue, trigger)}");
                     break;
                 case TaskActionType.RestartServer:
-                    await supervisor.RestartAsync();
+                    // ActionValue is the optional warning lead time, in seconds.
+                    var warn = int.TryParse(task.ActionValue, out var w) ? Math.Clamp(w, 0, 3600) : 0;
+                    await WarnThenRestartAsync(supervisor, warn);
                     break;
                 case TaskActionType.RunBackup:
                     if (!Guid.TryParse(task.ActionValue, out var jobId))
@@ -302,8 +357,13 @@ public sealed class SchedulerService : BackgroundService
     public override void Dispose()
     {
         _registry.SupervisorCreated -= SubscribeTo;
-        foreach (var supervisor in _registry.All())
-            supervisor.GameEvent -= OnGameEvent;
+        lock (_subscribeLock)
+        {
+            foreach (var supervisor in _registry.All())
+                if (_gameHandlers.TryGetValue(supervisor.ServerId, out var handler))
+                    supervisor.GameEvent -= handler;
+            _gameHandlers.Clear();
+        }
         base.Dispose();
     }
 }

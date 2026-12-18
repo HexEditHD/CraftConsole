@@ -84,6 +84,25 @@ while ((line = Console.ReadLine()) is not null)
             Log("INFO", "ThreadedAnvilChunkStorage: All dimensions are saved");
             return mode == "exitcode" ? 3 : 0;
 
+        // Dies after having reached Running — the case crash auto-restart acts on
+        // (the "crash" *mode* above fails during boot instead).
+        case "crash":
+            Log("ERROR", "Encountered an unexpected exception");
+            return 1;
+
+        // Save control, as a backup run drives it.
+        case "save-off":
+            Log("INFO", "Automatic saving is now disabled");
+            break;
+
+        case "save-all flush":
+            Log("INFO", "Saved the game");
+            break;
+
+        case "save-on":
+            Log("INFO", "Automatic saving is now enabled");
+            break;
+
         case "list":
             Log("INFO", "There are 0 of a max of 20 players online:");
             break;

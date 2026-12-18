@@ -23,16 +23,33 @@ export function h(tag, props = {}, ...children) {
 }
 
 // ── Toasts ──────────────────────────────────────────────────────────────
-export function toast(message, kind = 'ok', ms = 2600) {
+/**
+ * Shows a toast. An optional `action` ({ label, onClick }) adds a button; such a
+ * toast stays up longer by default, since it asks for something rather than
+ * just reporting it, and closes as soon as the button is used.
+ */
+export function toast(message, kind = 'ok', ms, action = null) {
+  ms ??= action ? 12000 : 2600;
   const root = document.getElementById('toasts');
-  const el = h('div', { class: `toast ${kind}` },
-    icon(kind === 'err' ? 'warning' : 'check'),
+  const el = h('div', { class: `toast ${kind}${action ? ' has-action' : ''}` },
+    icon(kind === 'err' ? 'warning' : kind === 'info' ? 'info' : 'check'),
     h('span', {}, message));
-  root.append(el);
-  setTimeout(() => {
+
+  const dismiss = () => {
+    if (el.classList.contains('leaving')) return;
     el.classList.add('leaving');
     setTimeout(() => el.remove(), 140);
-  }, ms);
+  };
+
+  if (action) {
+    el.append(h('button', {
+      class: 'btn sm primary',
+      onclick: () => { dismiss(); action.onClick(); },
+    }, action.label));
+  }
+
+  root.append(el);
+  setTimeout(dismiss, ms);
 }
 
 // ── Empty states ────────────────────────────────────────────────────────

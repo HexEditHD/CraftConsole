@@ -486,6 +486,8 @@ table.table { width: 100%; border-collapse: collapse; font-size: var(--t-sm); }
 .toast.err { border-color: var(--bad); }
 .toast.err .icon { color: var(--bad); }
 .toast.leaving { opacity: 0; transition: opacity .14s; }
+.toast.info .icon { color: var(--warn); }
+.toast.has-action .btn { margin-left: auto; flex-shrink: 0; }
 @keyframes toastIn { from { opacity: 0; transform: translateY(6px); } }
 
 .modal-backdrop {
@@ -604,6 +606,10 @@ table.table { width: 100%; border-collapse: collapse; font-size: var(--t-sm); }
 
 .pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(310px, 1fr)); gap: var(--s3); }
 .gauges { display: flex; align-items: center; justify-content: space-around; gap: var(--s3); padding: var(--s2) 0; }
+.spark-row + .spark-row { margin-top: var(--s3); }
+.spark-head { display: flex; justify-content: space-between; align-items: baseline; gap: var(--s2); margin-bottom: 4px; flex-wrap: wrap; }
+.spark-label { font-size: 12px; color: var(--ink-mid); }
+.sparkline { display: block; width: 100%; }
 .gauge-box { display: flex; flex-direction: column; align-items: center; gap: var(--s1); }
 .gauge-cap { font-family: var(--f-mono); font-size: var(--t-xs); color: var(--ink-mid); }
 .gauge-na { width: 104px; height: 104px; border: 1px dashed var(--rule-firm); border-radius: var(--r); display: flex; align-items: center; justify-content: center; color: var(--ink-low); font-size: var(--t-xs); text-align: center; padding: 0 var(--s2); }

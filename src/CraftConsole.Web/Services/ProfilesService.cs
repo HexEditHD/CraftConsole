@@ -84,6 +84,7 @@ public sealed class ProfilesService
             profile.MinecraftVersion = updated.MinecraftVersion;
             profile.JvmArguments = updated.JvmArguments;
             profile.Type = updated.Type;
+            profile.AutoRestartOnCrash = updated.AutoRestartOnCrash;
             profile.RconHost = updated.RconHost;
             profile.RconPort = updated.RconPort;
 

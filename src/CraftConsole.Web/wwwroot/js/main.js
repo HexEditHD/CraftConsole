@@ -2,7 +2,7 @@
 // the readings and server controls in its own cells, hash router.
 import { h, icon, toast } from './ui.js';
 import { api } from './api.js';
-import { connectSse, on } from './bus.js';
+import { connectSse, emit, on } from './bus.js';
 import { state, initStore, isAdmin } from './store.js';
 import { createServerControls } from './components/server-controls.js';
 import { createVitals } from './components/vitals.js';
@@ -252,6 +252,26 @@ function buildSignOut() {
   on('store:conn', syncConn);
   on('store:servers', () => serverSwitch?.sync());
   on('store:switched', onServerSwitched);
+  on('auto-restart', evt => {
+    const name = state.servers.find(s => s.id === evt.serverId)?.name ?? 'Server';
+    toast(`${name} crashed — restarting in ${evt.delaySeconds}s (attempt ${evt.attempt})`, 'err');
+  });
+  // Shown for any server, not just the current one: someone waiting at a
+  // "not white-listed" screen is waiting whichever server you're looking at.
+  on('whitelist-rejected', evt => {
+    const other = evt.serverId !== state.currentServerId
+      ? ` on ${state.servers.find(s => s.id === evt.serverId)?.name ?? 'another server'}` : '';
+    toast(`${evt.username} tried to join${other} but isn’t whitelisted`, 'info', undefined, {
+      label: 'Add to whitelist',
+      onClick: async () => {
+        try {
+          await api.post(`/api/servers/${evt.serverId}/players/whitelist/add`, { target: evt.username });
+          toast(`Whitelisted ${evt.username} — they can join now`);
+          emit('whitelist-changed', { serverId: evt.serverId });
+        } catch (err) { toast(err.message, 'err'); }
+      },
+    });
+  });
 
   connectSse();
 

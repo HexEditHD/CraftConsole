@@ -40,6 +40,15 @@ public sealed partial class ServerSupervisor : IAsyncDisposable
     private readonly List<Player> _players = [];
     private readonly List<IssueEntry> _issues = [];
     private readonly Dictionary<string, string> _geoCache = new();
+
+    // Players the whitelist turned away, newest first, so the panel can offer to
+    // add them. Bounded; a player drops off once they join successfully.
+    public sealed record WhitelistRejection(string Username, DateTimeOffset At);
+    private readonly List<WhitelistRejection> _whitelistRejections = [];
+    internal const int MaxWhitelistRejections = 10;
+    // The server logs each refusal twice ("Disconnecting …" then "… lost connection");
+    // a repeat for the same name inside this window is the same attempt.
+    private static readonly TimeSpan RejectionDedupWindow = TimeSpan.FromSeconds(10);
     private int _nextIssueId = 1;
 
     private IMinecraftServer? _server;
@@ -50,6 +59,22 @@ public sealed partial class ServerSupervisor : IAsyncDisposable
     private int _maxPlayers = 20;
     private DateTimeOffset? _startedAt;
     private bool _eulaRequired;
+
+    // Callers of WaitForConsoleAsync, completed from AppendEntry when a line matches.
+    private readonly List<(Func<ConsoleEntry, bool> Match, TaskCompletionSource<bool> Tcs)> _waiters = [];
+
+    // Crash auto-restart state. _reachedRunning is per run, so a profile that never
+    // boots (bad java path or jar) can't loop.
+    private CancellationTokenSource? _restartCts;
+    private bool _reachedRunning;
+    private readonly List<DateTimeOffset> _crashTimes = [];
+    private readonly object _restartLock = new();
+
+    // Backoff per consecutive crash; settable so tests don't wait tens of seconds.
+    internal TimeSpan[] RestartBackoff { get; set; } =
+        [TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(30), TimeSpan.FromSeconds(60)];
+    internal const int MaxCrashesInWindow = 3;
+    internal static readonly TimeSpan CrashWindow = TimeSpan.FromMinutes(10);
 
     /// <summary>Raised for every parsed game event; consumed by the scheduler.</summary>
     public event Action<ServerEvent>? GameEvent;
@@ -96,7 +121,16 @@ public sealed partial class ServerSupervisor : IAsyncDisposable
 
     // ── Lifecycle ─────────────────────────────────────────────────────────
 
-    public async Task StartAsync(ServerProfile profile, CancellationToken ct = default)
+    public Task StartAsync(ServerProfile profile, CancellationToken ct = default)
+    {
+        // A manual start supersedes any auto-restart still waiting out its backoff.
+        CancelPendingRestart();
+        return StartCoreAsync(profile, ct);
+    }
+
+    // The auto-restart calls this directly: StartAsync would cancel the very
+    // restart that is invoking it.
+    private async Task StartCoreAsync(ServerProfile profile, CancellationToken ct)
     {
         await _startGate.WaitAsync(ct);
         try
@@ -105,6 +139,7 @@ public sealed partial class ServerSupervisor : IAsyncDisposable
                 throw new InvalidOperationException("The server is already running.");
 
             await DisposeServerAsync();
+            _reachedRunning = false;
 
             lock (_lock)
             {
@@ -158,6 +193,7 @@ public sealed partial class ServerSupervisor : IAsyncDisposable
 
     public async Task StopAsync(CancellationToken ct = default)
     {
+        CancelPendingRestart();
         if (_server is null) return;
         await _server.StopAsync(ct);
     }
@@ -174,6 +210,34 @@ public sealed partial class ServerSupervisor : IAsyncDisposable
         await StopAsync(ct);
         await Task.Delay(TimeSpan.FromSeconds(3), ct);
         await StartAsync(profile, ct);
+    }
+
+    /// <summary>
+    /// Completes true when a console line matching <paramref name="match"/> is
+    /// appended, false on timeout or cancellation. The waiter is registered before
+    /// this returns (not lazily), so a caller can register, then send the command
+    /// whose reply it wants, without a race.
+    /// </summary>
+    public Task<bool> WaitForConsoleAsync(
+        Func<ConsoleEntry, bool> match, TimeSpan timeout, CancellationToken ct = default)
+    {
+        var tcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var waiter = (match, tcs);
+        lock (_lock) _waiters.Add(waiter);
+
+        var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeoutCts.CancelAfter(timeout);
+        timeoutCts.Token.Register(() =>
+        {
+            lock (_lock) _waiters.Remove(waiter);
+            tcs.TrySetResult(false);
+        });
+
+        return tcs.Task.ContinueWith(t =>
+        {
+            timeoutCts.Dispose();
+            return t.Result;
+        }, TaskScheduler.Default);
     }
 
     public async Task SendCommandAsync(string command, CancellationToken ct = default)
@@ -320,6 +384,11 @@ public sealed partial class ServerSupervisor : IAsyncDisposable
         lock (_lock) return [.. _players.Select(PlayerDto)];
     }
 
+    public List<WhitelistRejection> WhitelistRejectionsSnapshot()
+    {
+        lock (_lock) return [.. _whitelistRejections];
+    }
+
     public List<IssueEntry> IssuesSnapshot()
     {
         lock (_lock) return [.. _issues];
@@ -391,14 +460,25 @@ public sealed partial class ServerSupervisor : IAsyncDisposable
 
     private void AppendEntry(ConsoleEntry entry)
     {
+        List<(Func<ConsoleEntry, bool> Match, TaskCompletionSource<bool> Tcs)>? matched = null;
         lock (_lock)
         {
             _console.Add(entry);
             var max = Math.Max(100, _settings.Current.MaxConsoleLines);
             if (_console.Count > max)
                 _console.RemoveRange(0, _console.Count - max);
+
+            // Panel-echoed input ("> save-all") must never satisfy a waiter that is
+            // looking for the server's reply.
+            if (entry.Level is not ConsoleEntryLevel.Input && _waiters.Count > 0)
+            {
+                matched = _waiters.Where(w => w.Match(entry)).ToList();
+                foreach (var w in matched) _waiters.Remove(w);
+            }
         }
         _broker.Publish("console", ServerId, entry);
+        if (matched is not null)
+            foreach (var w in matched) w.Tcs.TrySetResult(true);
     }
 
     private void HandleGameEvent(ServerEvent evt)
@@ -425,6 +505,10 @@ public sealed partial class ServerSupervisor : IAsyncDisposable
                         if (_players.Count > 500) _players.RemoveAt(0);
                         geoTarget = joined.Player;
                     }
+
+                    // They got in, so they're no longer a whitelist candidate.
+                    _whitelistRejections.RemoveAll(r =>
+                        string.Equals(r.Username, joined.Player.Username, StringComparison.OrdinalIgnoreCase));
                 }
                 if (geoTarget is not null) _ = ResolveLocationAsync(geoTarget);
                 PublishPlayers();
@@ -442,13 +526,37 @@ public sealed partial class ServerSupervisor : IAsyncDisposable
                 }
                 PublishPlayers();
                 break;
+
+            case PlayerNotWhitelistedEvent rejected:
+                WhitelistRejection? fresh = null;
+                lock (_lock)
+                {
+                    var now = DateTimeOffset.UtcNow;
+                    var previous = _whitelistRejections.FirstOrDefault(r =>
+                        string.Equals(r.Username, rejected.Username, StringComparison.OrdinalIgnoreCase));
+                    var isRepeat = previous is not null && now - previous.At < RejectionDedupWindow;
+                    if (!isRepeat)
+                    {
+                        if (previous is not null) _whitelistRejections.Remove(previous);
+                        fresh = new WhitelistRejection(rejected.Username, now);
+                        _whitelistRejections.Insert(0, fresh);
+                        if (_whitelistRejections.Count > MaxWhitelistRejections)
+                            _whitelistRejections.RemoveAt(_whitelistRejections.Count - 1);
+                    }
+                }
+                if (fresh is not null)
+                    _broker.Publish("whitelist-rejected", ServerId, fresh);
+                break;
         }
     }
 
     private void OnStatusChanged(ServerStatus status)
     {
         if (status == ServerStatus.Running)
+        {
             _startedAt = DateTimeOffset.UtcNow;
+            _reachedRunning = true;
+        }
 
         if (status is ServerStatus.Stopped or ServerStatus.Crashed)
         {
@@ -457,6 +565,96 @@ public sealed partial class ServerSupervisor : IAsyncDisposable
         }
 
         PublishStatus();
+
+        if (status == ServerStatus.Crashed)
+            ScheduleAutoRestart();
+    }
+
+    // ── Crash auto-restart ────────────────────────────────────────────────
+
+    private void CancelPendingRestart()
+    {
+        CancellationTokenSource? cts;
+        lock (_restartLock)
+        {
+            cts = _restartCts;
+            _restartCts = null;
+        }
+        if (cts is null) return;
+        try { cts.Cancel(); } finally { cts.Dispose(); }
+    }
+
+    private void ScheduleAutoRestart()
+    {
+        var profile = ActiveProfile;
+        if (profile is not { Mode: ConnectionMode.Managed, AutoRestartOnCrash: true } || !_reachedRunning)
+            return;
+
+        var now = DateTimeOffset.UtcNow;
+        int attempt;
+        bool giveUp;
+        TimeSpan delay = default;
+        CancellationTokenSource? cts = null;
+        lock (_restartLock)
+        {
+            _crashTimes.RemoveAll(t => now - t > CrashWindow);
+            _crashTimes.Add(now);
+            attempt = _crashTimes.Count;
+            giveUp = attempt >= MaxCrashesInWindow;
+
+            if (giveUp)
+            {
+                _crashTimes.Clear();
+            }
+            else
+            {
+                var schedule = RestartBackoff;
+                delay = schedule[Math.Min(attempt - 1, schedule.Length - 1)];
+                _restartCts?.Cancel();
+                _restartCts?.Dispose();
+                cts = _restartCts = new CancellationTokenSource();
+            }
+        }
+
+        if (giveUp)
+        {
+            // An Error line becomes an issue automatically, so this is surfaced too.
+            var stopped = $"Auto-restart stopped after {MaxCrashesInWindow} crashes in {(int)CrashWindow.TotalMinutes} minutes";
+            AppendEntry(new ConsoleEntry(DateTimeOffset.Now, Raw: stopped, Message: stopped, Level: ConsoleEntryLevel.Error));
+            return;
+        }
+
+        var seconds = (int)Math.Ceiling(delay.TotalSeconds);
+        var notice = $"Server crashed — restarting in {seconds}s (attempt {attempt})";
+        _broker.Publish("auto-restart", ServerId, new { attempt, delaySeconds = seconds });
+        AppendEntry(new ConsoleEntry(DateTimeOffset.Now, Raw: notice, Message: notice, Level: ConsoleEntryLevel.Warn));
+        _ = RunAutoRestartAsync(profile, delay, cts!);
+    }
+
+    private async Task RunAutoRestartAsync(ServerProfile profile, TimeSpan delay, CancellationTokenSource cts)
+    {
+        // Token read up front: a concurrent cancel disposes the source.
+        var token = cts.Token;
+        try
+        {
+            await Task.Delay(delay, token);
+
+            // Drop our own CTS before starting so the start path can't see (and
+            // cancel) the restart that is performing it.
+            lock (_restartLock)
+            {
+                if (!ReferenceEquals(_restartCts, cts)) return;
+                _restartCts = null;
+            }
+            cts.Dispose();
+
+            await StartCoreAsync(profile, CancellationToken.None);
+        }
+        catch (OperationCanceledException) { /* superseded by a manual start/stop */ }
+        catch (Exception ex)
+        {
+            _log.LogWarning(ex, "Auto-restart failed to start the server");
+        }
     }
 
     private void PublishStatus() => _broker.Publish("status", ServerId, StatusSnapshot());
@@ -522,13 +720,23 @@ public sealed partial class ServerSupervisor : IAsyncDisposable
         catch { /* network unavailable — location stays unknown */ }
     }
 
-    private static bool IsPrivateAddress(string ip)
-        => ip is "127.0.0.1" or "::1" or "0:0:0:0:0:0:0:1"
-           || ip.StartsWith("192.168.") || ip.StartsWith("10.")
-           || ip.StartsWith("172.16.") || ip.StartsWith("172.17.")
-           || ip.StartsWith("172.18.") || ip.StartsWith("172.19.")
-           || ip.StartsWith("172.2") || ip.StartsWith("172.30.") || ip.StartsWith("172.31.")
-           || ip.StartsWith("fe80:") || ip.StartsWith("fd");
+    internal static bool IsPrivateAddress(string ip)
+    {
+        if (!System.Net.IPAddress.TryParse(ip, out var addr)) return false;
+        if (addr.IsIPv4MappedToIPv6) addr = addr.MapToIPv4();
+
+        var b = addr.GetAddressBytes();
+        if (b.Length == 4)
+            return b[0] is 127 or 10
+                || (b[0] == 172 && b[1] is >= 16 and <= 31)
+                || (b[0] == 192 && b[1] == 168)
+                || (b[0] == 169 && b[1] == 254)
+                || (b[0] == 100 && b[1] is >= 64 and <= 127);   // CGNAT 100.64/10
+
+        return System.Net.IPAddress.IsLoopback(addr)
+            || (b[0] == 0xfe && (b[1] & 0xc0) == 0x80)           // fe80::/10 link-local
+            || (b[0] & 0xfe) == 0xfc;                            // fc00::/7 unique-local
+    }
 
     // ── Server construction ─────────────────────────────────────────────────
 
@@ -573,6 +781,7 @@ public sealed partial class ServerSupervisor : IAsyncDisposable
 
     public async ValueTask DisposeAsync()
     {
+        CancelPendingRestart();
         // Only a managed process is the panel's to shut down. Auto-stopping here
         // would be wrong for RCON — it would shut down someone else's running
         // server as a side effect of the panel itself closing, or of the operator
