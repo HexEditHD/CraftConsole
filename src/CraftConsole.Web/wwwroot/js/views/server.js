@@ -107,13 +107,20 @@ export default {
         fontSize: 'var(--t-sm)', marginTop: 'var(--s2)', marginBottom: 'var(--s2)',
       },
     });
+    // The <pre> holds nothing but runnable commands, so Copy (or selecting the
+    // block by hand) puts only commands on the clipboard; notes go below it.
     const javaLinuxHint = h('div', { style: { display: 'none', marginTop: '12px' } },
-      h('div', { class: 'switch-desc' }, 'Or install it system-wide instead of downloading it here:'),
+      h('div', { class: 'switch-desc' }, 'Or install it system-wide on Debian or Ubuntu instead of downloading it here:'),
       javaLinuxCommands,
       h('button', {
         class: 'btn sm ghost',
         onclick: () => { navigator.clipboard.writeText(javaLinuxCommands.textContent); toast('Commands copied'); },
-      }, icon('copy'), 'Copy'));
+      }, icon('copy'), 'Copy'),
+      h('div', { class: 'switch-desc', style: { marginTop: 'var(--s2)' } },
+        'On another distro? Follow ',
+        h('a', { href: 'https://adoptium.net/installation/linux/', target: '_blank', rel: 'noopener noreferrer' },
+          "Adoptium's Linux install guide"),
+        '.'));
 
     const javaCard = h('div', { class: 'card' },
       h('div', { class: 'card-title' },
@@ -579,8 +586,7 @@ export default {
         'wget -qO - https://packages.adoptium.net/artifactory/api/gpg/key/public | sudo gpg --dearmor -o /etc/apt/trusted.gpg.d/adoptium.gpg\n' +
         'echo "deb https://packages.adoptium.net/artifactory/deb $(awk -F= \'/^VERSION_CODENAME/{print$2}\' /etc/os-release) main" | sudo tee /etc/apt/sources.list.d/adoptium.list\n' +
         'sudo apt-get update\n' +
-        `sudo apt-get install -y temurin-${major}-jdk\n\n` +
-        "Not on Debian/Ubuntu? See Adoptium's install docs for your distro.";
+        `sudo apt-get install -y temurin-${major}-jdk`;
     }
 
     async function startJavaDownload() {
