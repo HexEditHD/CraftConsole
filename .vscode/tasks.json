@@ -1,0 +1,29 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      // Ctrl+Shift+B; also runs before every F5.
+      "label": "build",
+      "type": "process",
+      "command": "dotnet",
+      "args": ["build", "${workspaceFolder}/CraftConsole.slnx", "/property:GenerateFullPaths=true", "/consoleloggerparameters:NoSummary"],
+      "group": { "kind": "build", "isDefault": true },
+      "problemMatcher": "$msCompile"
+    },
+    {
+      "label": "test",
+      "type": "process",
+      "command": "dotnet",
+      "args": ["test", "${workspaceFolder}/CraftConsole.slnx"],
+      "group": { "kind": "test", "isDefault": true },
+      "problemMatcher": "$msCompile"
+    },
+    {
+      // The same JavaScript syntax check CI runs; a syntax error in one module blanks the whole panel.
+      "label": "check SPA JavaScript",
+      "type": "shell",
+      "command": "status=0; for f in $(git ls-files 'src/CraftConsole.Web/wwwroot/js/*.js'); do node --input-type=module --check < \"$f\" || { echo \"syntax error: $f\"; status=1; }; done; [ $status -eq 0 ] && echo 'All SPA modules parse.'; exit $status",
+      "problemMatcher": []
+    }
+  ]
+}

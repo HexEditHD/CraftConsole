@@ -13,7 +13,12 @@ packages/
 # Rider / VS / VSCode
 .idea/
 *.sln.iml
-.vscode/
+# Shared VS Code setup is committed (run/debug, build tasks, recommended
+# extensions); everything else in .vscode stays per-machine.
+.vscode/*
+!.vscode/launch.json
+!.vscode/tasks.json
+!.vscode/extensions.json
 
 # OS
 .DS_Store
