@@ -169,7 +169,7 @@ button, input, select, textarea { font: inherit; color: inherit; }
 /* ══════════════════════════════════════════════════════════════════════
    Shell
    ══════════════════════════════════════════════════════════════════════ */
-#app { display: flex; height: 100vh; overflow: hidden; }
+#app { display: flex; height: 100vh; height: 100dvh; overflow: hidden; }
 
 #sidebar {
   width: var(--side-w); flex-shrink: 0;
@@ -222,7 +222,7 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .conn.ok { background: var(--good); }
 .conn.bad { background: var(--bad); }
 
-#main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+#main { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
 
 /* Title block — named after the title block on an engineering drawing,
    which is exactly what this is: what the sheet is, and its readings. */
@@ -234,14 +234,14 @@ button, input, select, textarea { font: inherit; color: inherit; }
 }
 .tb-cell { padding: var(--s3) var(--s4); }
 .tb-main { min-width: 0; }
-#page-title { font-size: var(--t-lg); }
-#page-sub { font-size: var(--t-sm); color: var(--ink-mid); }
+#page-title { font-size: var(--t-lg); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#page-sub { font-size: var(--t-sm); color: var(--ink-mid); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
 /* Server switcher — its own titled cell: which drawing (screen) you're on
    is #page-title's job, which server it's a drawing OF is this one's. A
    dot rather than a full status-pill, since this sits beside readings that
    are about to repeat the same state in more detail. */
-#server-switch { position: relative; border-left: 1px solid var(--rule); display: flex; align-items: center; }
+#server-switch { position: relative; min-width: 0; border-left: 1px solid var(--rule); display: flex; align-items: center; }
 .server-dot { width: 7px; height: 7px; flex-shrink: 0; border-radius: 50%; background: var(--n-300); }
 .server-dot.ok   { background: var(--good); }
 .server-dot.bad  { background: var(--bad); }
@@ -253,6 +253,7 @@ button, input, select, textarea { font: inherit; color: inherit; }
    pickable before there's anything to pick between. */
 .server-switch-trigger {
   display: flex; align-items: center; gap: var(--s2);
+  min-width: 0; max-width: 260px;
   background: var(--sheet); border: 1px solid var(--rule-firm); border-radius: var(--r);
   padding: 5px var(--s3); margin: 0;
   font-family: var(--f-mono); font-size: var(--t-sm); color: var(--ink);
@@ -261,16 +262,17 @@ button, input, select, textarea { font: inherit; color: inherit; }
 }
 .server-switch-trigger.has-menu:hover:not(:disabled) { background: var(--sheet-3); border-color: var(--n-300); }
 .server-switch-trigger:disabled { cursor: default; background: transparent; border-color: transparent; padding: 5px 0; }
+.server-switch-trigger .name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* The chevron stays visible even with one server — a disabled combo box
    still shows its arrow, so the control reads as "a picker with nothing
    to pick yet" rather than not being a picker at all. */
-.server-switch-trigger .icon { width: 11px; height: 11px; color: var(--ink-low); transition: transform var(--fast); }
+.server-switch-trigger .icon { width: 11px; height: 11px; flex-shrink: 0; color: var(--ink-low); transition: transform var(--fast); }
 .server-switch-trigger:disabled .icon { opacity: .35; }
 .server-switch-trigger[aria-expanded="true"] .icon { transform: rotate(180deg); }
 
 .server-switch-menu {
   position: absolute; top: calc(100% + var(--s2)); left: var(--s4); z-index: 20;
-  min-width: 240px; max-height: 320px; overflow-y: auto;
+  width: max-content; min-width: 240px; max-width: min(360px, calc(100vw - 24px)); max-height: 320px; overflow-y: auto;
   background: var(--sheet); border: 1px solid var(--rule-firm); border-radius: var(--r);
   box-shadow: 0 8px 24px rgba(0,6,14,.55);
 }
@@ -290,6 +292,7 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .server-switch-item-main:hover { background: var(--sheet-3); color: var(--ink); }
 .server-switch-item.current .server-switch-item-main { color: var(--blue); background: var(--blue-wash); }
 .server-switch-item .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.server-switch-item .spacer { display: none; }
 .server-switch-item .count { flex-shrink: 0; font-size: var(--t-xs); color: var(--ink-low); }
 .server-switch-conflicts { display: flex; align-items: center; gap: var(--s2); flex-wrap: wrap; padding: 0 var(--s3) var(--s2); }
 
@@ -371,7 +374,7 @@ button, input, select, textarea { font: inherit; color: inherit; }
 
 /* Switch — a drawn two-position element */
 .switch { position: relative; display: inline-flex; width: 36px; height: 18px; flex-shrink: 0; cursor: pointer; }
-.switch input { opacity: 0; width: 0; height: 0; }
+.switch input { position: absolute; margin: 0; opacity: 0; width: 0; height: 0; }
 .switch .track { position: absolute; inset: 0; background: var(--sheet); border: 1px solid var(--rule-firm); border-radius: var(--r); transition: background var(--fast), border-color var(--fast); }
 .switch .track::after {
   content: ""; position: absolute; top: 2px; left: 2px;
@@ -426,8 +429,10 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .tag.live { color: var(--blue); border-color: var(--blue); background: var(--blue-wash); }
 
 /* Segmented control — a drawn selector strip */
-.seg { display: inline-flex; flex-shrink: 0; border: 1px solid var(--rule-firm); border-radius: var(--r); background: var(--sheet); overflow: hidden; }
+/* Scrolls within itself when the strip is wider than the screen. */
+.seg { display: inline-flex; flex-shrink: 0; max-width: 100%; border: 1px solid var(--rule-firm); border-radius: var(--r); background: var(--sheet); overflow: auto hidden; scrollbar-width: none; }
 .seg-item {
+  flex-shrink: 0; white-space: nowrap;
   padding: 4px var(--s3);
   background: transparent; border: none; border-left: 1px solid var(--rule);
   color: var(--ink-mid); font-family: var(--f-mono); font-size: var(--t-xs);
@@ -498,7 +503,7 @@ table.table { width: 100%; border-collapse: collapse; font-size: var(--t-sm); }
 }
 @keyframes fadeIn { from { opacity: 0; } }
 .modal {
-  width: 100%; max-width: 470px; max-height: calc(100vh - var(--s6));
+  width: 100%; max-width: 470px; max-height: calc(100vh - var(--s6)); max-height: calc(100dvh - var(--s6));
   display: flex; flex-direction: column;
   background: var(--sheet); border: 1px solid var(--n-800); border-radius: var(--r);
   box-shadow: 0 16px 48px rgba(0, 6, 14, .62);
@@ -606,7 +611,7 @@ table.table { width: 100%; border-collapse: collapse; font-size: var(--t-sm); }
 .tile-sub { font-size: var(--t-xs); color: var(--ink-low); }
 .tile .bar { margin-top: auto; }
 
-.pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(310px, 1fr)); gap: var(--s3); }
+.pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(310px, 100%), 1fr)); gap: var(--s3); }
 .gauges { display: flex; align-items: center; justify-content: space-around; gap: var(--s3); padding: var(--s2) 0; }
 .spark-row + .spark-row { margin-top: var(--s3); }
 .spark-head { display: flex; justify-content: space-between; align-items: baseline; gap: var(--s2); margin-bottom: 4px; flex-wrap: wrap; }
@@ -639,16 +644,21 @@ table.table { width: 100%; border-collapse: collapse; font-size: var(--t-sm); }
 
 /* The strip above a screen's content: filters left, actions right. */
 .view-head { display: flex; align-items: center; gap: var(--s3); margin-bottom: var(--s3); min-height: 26px; }
+.view-head .select { flex: 0 1 220px; width: auto; }
 .sub { font-family: var(--f-sans); font-size: var(--t-xs); color: var(--ink-low); }
 .actions { display: flex; align-items: center; gap: var(--s1); flex-shrink: 0; }
-.grid { display: grid; gap: var(--s2); }
+/* minmax(0, …) so a long path ellipses inside its card rather than widening
+   the column past the screen. */
+.grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s2); }
 .inline { display: flex; align-items: center; gap: var(--s2); flex-wrap: wrap; }
 .tls-body { display: flex; flex-direction: column; gap: var(--s2); }
 
 /* A listed part: its switch, what it is, its controls. Backup jobs and
    server profiles are the same shape, so they share one rule. */
-.profile-card { display: flex; align-items: center; gap: var(--s3); }
-.profile-card .info { flex: 1; min-width: 0; }
+/* The controls drop below the name once they would squeeze it. */
+.profile-card { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2) var(--s3); }
+.profile-card .info { flex: 1 1 200px; min-width: 0; }
+.profile-card .actions { flex-shrink: 1; flex-wrap: wrap; justify-content: flex-end; margin-left: auto; }
 .profile-card .name { display: flex; align-items: center; gap: var(--s2); flex-wrap: wrap; font-weight: 600; }
 .profile-card .meta { font-family: var(--f-mono); font-size: var(--t-xs); color: var(--ink-mid); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .profile-card .meta.dimmer { color: var(--ink-low); }
@@ -710,7 +720,7 @@ table.table { width: 100%; border-collapse: collapse; font-size: var(--t-sm); }
 
 /* Modrinth search results — a project card is wider than a server-type card
    (title, author, a description line) so the minimum track is wider too. */
-.modrinth-results { grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); margin-top: var(--s3); }
+.modrinth-results { grid-template-columns: repeat(auto-fill, minmax(min(280px, 100%), 1fr)); margin-top: var(--s3); }
 .modrinth-card-icon { width: 40px; height: 40px; border-radius: var(--r); flex-shrink: 0; object-fit: cover; }
 .modrinth-card-icon.placeholder { display: flex; align-items: center; justify-content: center; background: var(--sheet-3); color: var(--ink-low); }
 .modrinth-card-icon.placeholder .icon { width: 18px; height: 18px; }
@@ -871,23 +881,63 @@ table.table { width: 100%; border-collapse: collapse; font-size: var(--t-sm); }
 /* ══════════════════════════════════════════════════════════════════════
    Responsive
    ══════════════════════════════════════════════════════════════════════ */
-#mobile-nav { display: none; }
+#mobile-nav, #mobile-more { display: none; }
+
+/* Four tiles no longer fit on a row here; two and two beats three and one. */
+@media (max-width: 1080px) {
+  .tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+/* Beside both the sidebar and the player rail the log is too narrow to read. */
+@media (max-width: 900px) {
+  .console-layout { flex-direction: column; }
+  .rail-panel { width: 100%; max-height: 170px; }
+}
+
+/* Beside the sidebar there isn't room for the title, the server and four
+   readings on one line, so the readings take a row of their own. */
+@media (max-width: 1040px) {
+  #titleblock { flex-wrap: wrap; }
+  .tb-main { flex: 1 1 0; }
+  #server-switch { flex: 0 1 auto; max-width: 45%; padding: 0 var(--s4); }
+  .server-switch-menu { left: auto; right: var(--s4); }
+  .readings { order: 3; flex: 1 0 100%; margin-left: 0; border-top: 1px solid var(--rule); }
+  .reading { flex: 1 1 0; min-width: 0; padding: var(--s2) var(--s4); white-space: nowrap; }
+  .reading:first-child { border-left: none; }
+}
 
 @media (max-width: 720px) {
   #app { flex-direction: column; }
   #sidebar { display: none; }
-  #titleblock { flex-wrap: wrap; }
-  .tb-cell, .controls { padding: var(--s2) var(--s3); }
+  /* Fixed rows, so nothing moves between screens as the title's length changes. */
+  #titleblock {
+    display: grid; grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas: "main switch" "controls controls" "readings readings";
+  }
+  .tb-main { grid-area: main; }
+  #server-switch { grid-area: switch; max-width: 50vw; padding: 0 var(--s3); }
+  .controls { grid-area: controls; }
+  .readings { grid-area: readings; }
+  .tb-cell { padding: var(--s2) var(--s3); }
+  .controls { padding: 0 var(--s3) var(--s2); }
+  .controls .btn:first-child { flex: 1; }
+  .controls .btn { min-height: 36px; }
+  .controls .btn.icon-only { min-width: 40px; }
   .controls, #server-switch { border-left: none; }
-  .server-switch-menu { left: 0; right: 0; min-width: 0; }
-  .readings { order: 3; flex-basis: 100%; margin-left: 0; overflow-x: auto; border-top: 1px solid var(--rule); }
-  .reading { padding: var(--s2) var(--s3); min-width: 84px; }
-  .reading:first-child { border-left: none; }
+  .server-switch-menu { right: var(--s3); }
+  .reading { padding: var(--s1) var(--s3); }
+  .reading .k { letter-spacing: .06em; }
+  .banner { flex-wrap: wrap; }
+  .modal-backdrop { padding: var(--s3); }
+  .modal-foot { flex-wrap: wrap; }
+  /* Clear of the tab bar. */
+  #toasts { left: var(--s3); right: var(--s3); bottom: 64px; align-items: flex-end; }
   #view { padding: var(--s3); padding-bottom: 66px; }
 
   #mobile-nav { display: flex; position: fixed; left: 0; right: 0; bottom: 0; z-index: 50; background: var(--sheet-2); border-top: 1px solid var(--rule-firm); }
   .mnav-item {
-    flex: 1; min-height: 52px;
+    position: relative;
+    flex: 1; min-width: 0; min-height: 52px;
     display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px;
     background: transparent; border: none; border-right: 1px solid var(--rule);
     color: var(--ink-low); cursor: pointer;
@@ -895,18 +945,33 @@ table.table { width: 100%; border-collapse: collapse; font-size: var(--t-sm); }
   .mnav-item:last-child { border-right: none; }
   .mnav-item .lbl { font-family: var(--f-mono); font-size: 9px; letter-spacing: .06em; text-transform: uppercase; }
   .mnav-item.active { color: var(--blue); background: var(--sheet); }
+  .mnav-item .count {
+    position: absolute; top: 5px; left: calc(50% + 7px);
+    font-family: var(--f-mono); font-size: 9px; line-height: 1.5;
+    background: var(--bad); color: var(--sheet); padding: 0 4px; border-radius: 2px;
+  }
 
-  .console-layout { flex-direction: column; }
-  .rail-panel { width: 100%; max-height: 170px; }
-  .tiles { grid-template-columns: repeat(2, 1fr); }
+  /* What the tab bar can't hold, opened by its last tab. */
+  #mobile-more.open {
+    display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--s1);
+    position: fixed; left: 0; right: 0; bottom: 53px; z-index: 50;
+    max-height: calc(100dvh - 53px); overflow-y: auto; padding: var(--s2);
+    background: var(--sheet-2); border-top: 1px solid var(--rule-firm);
+    box-shadow: 0 -8px 24px rgba(0, 6, 14, .55);
+  }
+  #mobile-more .nav-item { min-height: 44px; }
+  #mobile-more .signout { grid-column: 1 / -1; border-top-color: var(--rule); }
+
+  .console-main { flex: 1 0 260px; }
 
   /* The drawing index goes above the sheet rather than beside it. */
-  .editor-layout { flex-direction: column; }
-  .file-tree { width: 100%; max-height: 190px; }
-  /* A listed part wraps its controls under its name instead of squeezing. */
-  .profile-card { flex-wrap: wrap; }
-  .profile-card .actions { margin-left: auto; }
+  .editor-layout { flex-direction: column; height: auto; min-height: 100%; }
+  .file-tree-pane { width: 100%; }
+  .file-tree { max-height: 190px; }
+  .editor-main { min-height: 260px; }
   .view-head { flex-wrap: wrap; }
+  .view-head .select { flex: 1 1 140px; }
+  .view-head:has(.select) .spacer { display: none; }
 
   /* Touch targets. --s2/--s3-based padding reads fine on a desktop pointer
      but a handful of controls land under 28px tall, below the ~44px iOS/
@@ -915,6 +980,9 @@ table.table { width: 100%; border-collapse: collapse; font-size: var(--t-sm); }
   .btn.sm { min-height: 40px; }
   .btn.sm.icon-only { min-height: 40px; min-width: 40px; }
   .seg-item { display: inline-flex; align-items: center; justify-content: center; min-height: 40px; }
+  /* Two-word tabs may break, so as many as possible stay in view. */
+  .seg-item { flex-shrink: 1; white-space: normal; }
+  .console-bar .seg-item { white-space: nowrap; }
   /* The drawn track stays 36x18 — resizing it would be a different control.
      ::before instead grows the label's hit area without touching the box
      the switch is rendered in; a click anywhere in the invisible 44x44
@@ -930,6 +998,15 @@ table.table { width: 100%; border-collapse: collapse; font-size: var(--t-sm); }
      mobile so the desktop three-across layout is untouched. */
   .field-row { flex-wrap: wrap; }
   .field-row > .field { flex: 1 1 140px; }
+}
+
+/* A phone on its side: one line of title block, so the screen keeps some height. */
+@media (max-width: 720px) and (max-height: 480px) {
+  #titleblock { grid-template-columns: minmax(0, 1fr) auto auto; grid-template-areas: "main switch controls" "readings readings readings"; }
+  #server-switch { max-width: 34vw; }
+  .controls { padding: var(--s2) var(--s3) var(--s2) 0; }
+  #page-sub { display: none; }
+  .tb-main { align-self: center; }
 }
 
 @media (prefers-reduced-motion: reduce) {
