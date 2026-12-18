@@ -40,6 +40,15 @@ public sealed partial class ServerSupervisor : IAsyncDisposable
     private readonly List<Player> _players = [];
     private readonly List<IssueEntry> _issues = [];
     private readonly Dictionary<string, string> _geoCache = new();
+
+    // Players the whitelist turned away, newest first, so the panel can offer to
+    // add them. Bounded; a player drops off once they join successfully.
+    public sealed record WhitelistRejection(string Username, DateTimeOffset At);
+    private readonly List<WhitelistRejection> _whitelistRejections = [];
+    internal const int MaxWhitelistRejections = 10;
+    // The server logs each refusal twice ("Disconnecting …" then "… lost connection");
+    // a repeat for the same name inside this window is the same attempt.
+    private static readonly TimeSpan RejectionDedupWindow = TimeSpan.FromSeconds(10);
     private int _nextIssueId = 1;
 
     private IMinecraftServer? _server;
@@ -375,6 +384,11 @@ public sealed partial class ServerSupervisor : IAsyncDisposable
         lock (_lock) return [.. _players.Select(PlayerDto)];
     }
 
+    public List<WhitelistRejection> WhitelistRejectionsSnapshot()
+    {
+        lock (_lock) return [.. _whitelistRejections];
+    }
+
     public List<IssueEntry> IssuesSnapshot()
     {
         lock (_lock) return [.. _issues];
@@ -491,6 +505,10 @@ public sealed partial class ServerSupervisor : IAsyncDisposable
                         if (_players.Count > 500) _players.RemoveAt(0);
                         geoTarget = joined.Player;
                     }
+
+                    // They got in, so they're no longer a whitelist candidate.
+                    _whitelistRejections.RemoveAll(r =>
+                        string.Equals(r.Username, joined.Player.Username, StringComparison.OrdinalIgnoreCase));
                 }
                 if (geoTarget is not null) _ = ResolveLocationAsync(geoTarget);
                 PublishPlayers();
@@ -507,6 +525,27 @@ public sealed partial class ServerSupervisor : IAsyncDisposable
                     }
                 }
                 PublishPlayers();
+                break;
+
+            case PlayerNotWhitelistedEvent rejected:
+                WhitelistRejection? fresh = null;
+                lock (_lock)
+                {
+                    var now = DateTimeOffset.UtcNow;
+                    var previous = _whitelistRejections.FirstOrDefault(r =>
+                        string.Equals(r.Username, rejected.Username, StringComparison.OrdinalIgnoreCase));
+                    var isRepeat = previous is not null && now - previous.At < RejectionDedupWindow;
+                    if (!isRepeat)
+                    {
+                        if (previous is not null) _whitelistRejections.Remove(previous);
+                        fresh = new WhitelistRejection(rejected.Username, now);
+                        _whitelistRejections.Insert(0, fresh);
+                        if (_whitelistRejections.Count > MaxWhitelistRejections)
+                            _whitelistRejections.RemoveAt(_whitelistRejections.Count - 1);
+                    }
+                }
+                if (fresh is not null)
+                    _broker.Publish("whitelist-rejected", ServerId, fresh);
                 break;
         }
     }

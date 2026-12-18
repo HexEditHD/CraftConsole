@@ -15,6 +15,7 @@ export function on(type, handler) {
 const SSE_EVENTS = [
   'console', 'console-cleared', 'status', 'players', 'issue', 'issues-cleared',
   'metrics', 'tasks', 'task-ran', 'task-failed', 'backups', 'backup-run', 'setup', 'auto-restart',
+  'whitelist-rejected',
 ];
 
 export function connectSse() {

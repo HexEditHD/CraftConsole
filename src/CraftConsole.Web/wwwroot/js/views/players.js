@@ -180,6 +180,24 @@ export default {
                 'Start the server to change the whitelist — changes go through it so whitelist.json stays in sync.')
             : null));
 
+        // Players the server just refused, so adding one is a click rather than
+        // retyping a name off the "not white-listed" line in the console.
+        const rejected = whitelist.recentlyRejected ?? [];
+        if (rejected.length) {
+          body.append(h('div', { class: 'card', style: { marginBottom: 'var(--s3)' } },
+            h('div', { class: 'card-title' }, 'Recently turned away'),
+            h('div', { class: 'table-wrap' }, h('table', { class: 'table' },
+              h('tbody', {}, rejected.map(r => h('tr', {},
+                h('td', {}, avatarCell(r.username, usernameColor(r.username))),
+                h('td', { class: 'dim' }, timeAgo(r.at)),
+                h('td', {}, h('div', { class: 'actions' },
+                  h('button', {
+                    class: 'btn sm primary', disabled: !serverUp,
+                    title: serverUp ? '' : 'The server must be running',
+                    onclick: () => whitelistAction('add', { target: r.username }, `Whitelisted ${r.username} — they can join now`),
+                  }, icon('plus'), 'Add to whitelist'))))))))));
+        }
+
         if (!whitelist.available) {
           body.append(emptyState('info', 'List not shown', whitelist.reason));
           return;
@@ -319,6 +337,10 @@ export default {
       on('store:players', () => { buildTabs(); if (tab === 'online') buildBody(); }),
       // Enable/disable and the "server must be running" hints depend on status.
       on('store:status', () => { if (tab === 'whitelist') buildBody(); }),
+      // A fresh refusal adds to "Recently turned away"; adding someone from the
+      // global toast changes the list. Both only matter for the server shown here.
+      on('whitelist-rejected', evt => { if (evt.serverId === state.currentServerId) loadBanLists(); }),
+      on('whitelist-changed', evt => { if (evt.serverId === state.currentServerId) setTimeout(loadBanLists, 700); }),
     ];
     return () => offs.forEach(off => off());
   },
