@@ -1,0 +1,30 @@
+name: Main source guard
+
+# main only takes pull requests from dev: features and fixes land in dev first,
+# then reach main together. Branch protection on main requires this check, so a
+# PR from any other branch can't be merged — not even by an admin, since the
+# protection is enforced for admins too.
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, reopened, synchronize, edited]
+
+permissions: {}
+
+jobs:
+  require-dev:
+    name: Source branch is dev
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check the source branch
+        env:
+          HEAD_REF: ${{ github.head_ref }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          BASE_REPO: ${{ github.repository }}
+        run: |
+          if [ "$HEAD_REF" = "dev" ] && [ "$HEAD_REPO" = "$BASE_REPO" ]; then
+            echo "Source is $BASE_REPO:dev — OK."
+          else
+            echo "::error::main only accepts pull requests from dev (this one is from $HEAD_REPO:$HEAD_REF). Target dev instead, then open dev → main."
+            exit 1
+          fi
