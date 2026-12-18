@@ -219,6 +219,39 @@ public class BackupServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task A_destination_the_panel_cannot_write_reports_a_plain_explanation()
+    {
+        // root bypasses permission bits, so this only means something as an ordinary user.
+        if (OperatingSystem.IsWindows() || Environment.UserName == "root") return;
+
+        SeedSource();
+        Directory.CreateDirectory(DestDir);
+        File.SetUnixFileMode(DestDir, UnixFileMode.UserRead | UnixFileMode.UserExecute);
+        try
+        {
+            var added = await _backups.AddAsync(NewJob());
+            var (reader, subscription) = _broker.Subscribe();
+            using var _ = subscription;
+
+            await _backups.RunAsync(added.Id);
+
+            string? error = null;
+            while (reader.TryRead(out var payload))
+                if (payload.Event == "backup-run" && payload.Json.Contains("\"error\"")) error = payload.Json;
+            Assert.NotNull(error);
+            // The broker's JSON escapes apostrophes and quotes; read the decoded message.
+            var message = System.Text.Json.JsonDocument.Parse(error).RootElement.GetProperty("message").GetString();
+            Assert.Contains("can't write to", message);
+            Assert.Contains($"\"{DestDir}\"", message);
+            Assert.Contains(Environment.UserName, message);
+        }
+        finally
+        {
+            File.SetUnixFileMode(DestDir, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        }
+    }
+
+    [Fact]
     public async Task session_lock_is_left_out_of_the_archive()
     {
         SeedSource();

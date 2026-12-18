@@ -124,7 +124,12 @@ public sealed class BackupService
         catch (Exception ex)
         {
             _log.LogError(ex, "Backup job {Name} failed", job.Name);
-            _broker.Publish("backup-run", new { job.Id, job.Name, Phase = "error", Message = ex.Message });
+            // Unreadable sources are skipped file by file above, so a permission
+            // failure that gets this far is the destination folder.
+            var message = PathPermissions.IsPermissionDenied(ex)
+                ? PathPermissions.Explain(job.DestinationPath, PlatformPaths.DefaultBackupRoot())
+                : ex.Message;
+            _broker.Publish("backup-run", new { job.Id, job.Name, Phase = "error", Message = message });
         }
         finally
         {
@@ -270,9 +275,12 @@ public sealed class BackupService
         catch (Exception ex)
         {
             _log.LogError(ex, "Restore of {Archive} failed", archiveFileName);
+            var message = PathPermissions.IsPermissionDenied(ex)
+                ? PathPermissions.Explain(targetDirectory, PlatformPaths.DefaultServerRoot())
+                : $"Restore failed: {ex.Message}";
             _broker.Publish("backup-restore",
-                new { job.Id, job.Name, Phase = "error", Archive = archiveFileName, Message = ex.Message });
-            throw new InvalidOperationException($"Restore failed: {ex.Message}", ex);
+                new { job.Id, job.Name, Phase = "error", Archive = archiveFileName, Message = message });
+            throw new InvalidOperationException(message, ex);
         }
     }
 
