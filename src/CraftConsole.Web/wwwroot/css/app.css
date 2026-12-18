@@ -572,6 +572,8 @@ table.table { width: 100%; border-collapse: collapse; font-size: var(--t-sm); }
 .composer .send { width: 30px; height: 30px; padding: 0; flex-shrink: 0; }
 
 .suggest { position: absolute; bottom: calc(100% + 3px); left: var(--s4); min-width: 210px; max-height: 210px; overflow: hidden auto; background: var(--sheet); border: 1px solid var(--n-800); border-radius: var(--r); box-shadow: 0 8px 24px rgba(0,6,14,.55); z-index: 10; }
+.suggest-wrap { position: relative; }
+.suggest-wrap .suggest { left: 0; right: 0; }
 .suggest-item { padding: 4px var(--s2); cursor: pointer; font-family: var(--f-mono); font-size: var(--t-sm); color: var(--ink-mid); }
 .suggest-item:hover, .suggest-item.sel { background: var(--n-900); color: var(--sheet); }
 
