@@ -119,6 +119,12 @@ public sealed class SetupService
             }
             catch (NotSupportedException ex) { Publish("server", "error", 0, ex.Message); }
             catch (OperationCanceledException) { Publish("server", "cancelled", 0, "Download cancelled."); }
+            catch (Exception ex) when (PathPermissions.IsPermissionDenied(ex))
+            {
+                _log.LogWarning(ex, "Server download could not write to {Directory}", directory);
+                Publish("server", "error", 0,
+                    PathPermissions.Explain(directory, Path.Combine(PlatformPaths.DefaultServerRoot(), "my-server")));
+            }
             catch (Exception ex)
             {
                 _log.LogError(ex, "Server download failed");
