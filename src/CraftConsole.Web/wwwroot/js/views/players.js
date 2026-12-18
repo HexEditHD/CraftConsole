@@ -61,7 +61,8 @@ export default {
       whitelist = wl.status === 'fulfilled' ? wl.value : { available: true, reason: null, entries: [], enabled: false };
       ops = op.status === 'fulfilled' ? op.value : { available: true, reason: null, entries: [] };
       buildTabs();
-      if (tab !== 'online') buildBody();
+      // The Online tab too: its Op/Deop buttons follow ops.json.
+      buildBody();
     }
 
     async function whitelistAction(path, body, successMessage) {
@@ -85,6 +86,32 @@ export default {
     function avatarCell(username, colorHex) {
       const avatar = h('span', { class: 'avatar sm', style: { background: colorHex } }, username[0]?.toUpperCase() ?? '?');
       return h('span', { class: 'player-cell' }, avatar, username);
+    }
+
+    /**
+     * Op/Deop for an online player. Admins only, matching the API, since op is
+     * an in-game privilege escalation. Which one shows comes from ops.json; over
+     * RCON there's no ops.json to read, so only Op is offered.
+     */
+    function opButton(username) {
+      if (!isAdmin()) return null;
+      const isOp = ops.available
+        && ops.entries.some(e => e.name?.toLowerCase() === username.toLowerCase());
+
+      return h('button', {
+        class: isOp ? 'btn sm' : 'btn sm primary',
+        title: isOp ? `Remove ${username}’s operator rights` : `Give ${username} operator rights`,
+        onclick: async () => {
+          const ok = isOp
+            ? await confirmDialog('Remove operator', `Remove operator rights from “${username}”?`,
+                { danger: true, okLabel: 'Deop' })
+            : await confirmDialog('Make operator',
+                `Give “${username}” operator rights? They’ll be able to run any command in-game, including stopping the server.`,
+                { okLabel: 'Op' });
+          if (!ok) return;
+          opsAction(isOp ? 'deop' : 'op', username, isOp ? `Deopped ${username}` : `Opped ${username}`);
+        },
+      }, isOp ? 'Deop' : 'Op');
     }
 
     async function act(verb, target, withReason, confirmText) {
@@ -130,7 +157,8 @@ export default {
                 title: p.ipAddress ? 'Ban this player’s IP address' : 'IP address unknown for this connection',
                 disabled: !p.ipAddress,
                 onclick: () => act('ban-ip', p.ipAddress, true, 'Ban-IP reason (optional)'),
-              }, 'Ban IP')))))))));
+              }, 'Ban IP'),
+              opButton(p.username)))))))));
         return;
       }
 
