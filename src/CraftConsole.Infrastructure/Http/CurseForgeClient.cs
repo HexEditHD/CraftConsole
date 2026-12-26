@@ -75,8 +75,12 @@ public class CurseForgeClient
     private async Task<JsonDocument> GetJsonAsync(string url, string apiKey, CancellationToken ct)
     {
         using var r = await SendRequestAsync(url, apiKey, ct);
-        if (r.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden)
+        if (r.StatusCode == HttpStatusCode.Unauthorized)
             throw new InvalidOperationException("CurseForge rejected the configured API key.");
+        // Not necessarily a bad key: a key can work for mods and files yet be refused for search.
+        if (r.StatusCode == HttpStatusCode.Forbidden)
+            throw new InvalidOperationException(
+                "CurseForge refused this request (403). The API key may be invalid or lack access to it — check the key at console.curseforge.com.");
         ThrowIfRateLimited(r);
         r.EnsureSuccessStatusCode();
 
@@ -87,7 +91,10 @@ public class CurseForgeClient
         string apiKey, string query, int classId, int? modLoaderType, string? gameVersion,
         int offset, int limit, CancellationToken ct = default)
     {
-        List<string> qs = [$"gameId={MinecraftGameId}", $"classId={classId}", $"index={offset}", $"pageSize={limit}"];
+        // sortField 2 is popularity. Left to its default order, CurseForge puts obscure projects
+        // first: "worldguard" didn't have WorldGuard itself anywhere in the first page.
+        List<string> qs = [$"gameId={MinecraftGameId}", $"classId={classId}", $"index={offset}", $"pageSize={limit}",
+            "sortField=2", "sortOrder=desc"];
         if (!string.IsNullOrEmpty(query)) qs.Add($"searchFilter={Uri.EscapeDataString(query)}");
         if (modLoaderType is { } mlt) qs.Add($"modLoaderType={mlt}");
         if (!string.IsNullOrEmpty(gameVersion)) qs.Add($"gameVersion={Uri.EscapeDataString(gameVersion)}");

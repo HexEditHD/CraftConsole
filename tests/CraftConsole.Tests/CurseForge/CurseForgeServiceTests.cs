@@ -568,6 +568,97 @@ public class CurseForgeServiceTests
         Assert.Equal(12345, listed.ModId);
     }
 
+    // ── Loosely tagged plugin versions ───────────────────────────────────
+
+    private const string NoFiles = """{"data":[]}""";
+
+    private static async Task<(CurseForgeFileList Result, StubHandler Handler)> ListFilesAsync(
+        ServerType type, string minecraftVersion, StubHandler handler)
+    {
+        var settings = new SettingsHolder(Path.Combine(Path.GetTempPath(), "cc-curseforge-settings-" + Guid.NewGuid()));
+        var service = NewService(handler, await NewApiKeyStoreAsync(settings, "test-key"), settings);
+        var profile = new ServerProfile { Name = "x", Type = type, MinecraftVersion = minecraftVersion };
+        return (await service.GetFilesAsync(profile, 100, CancellationToken.None), handler);
+    }
+
+    [Fact]
+    public async Task Search_does_not_filter_plugins_by_version_but_does_filter_mods()
+    {
+        var settings = new SettingsHolder(Path.Combine(Path.GetTempPath(), "cc-curseforge-settings-" + Guid.NewGuid()));
+        var handler = new StubHandler().Json(NoFiles).Json(NoFiles);
+        var service = NewService(handler, await NewApiKeyStoreAsync(settings, "test-key"), settings);
+
+        foreach (var type in new[] { ServerType.Paper, ServerType.Fabric })
+            await service.SearchAsync(new ServerProfile { Name = "x", Type = type, MinecraftVersion = "26.4.1" }, "q", 0, 20, CancellationToken.None);
+
+        Assert.DoesNotContain("gameVersion", handler.RequestUris[0].Query);
+        Assert.Equal("26.4.1", QueryParam(handler.RequestUris[1], "gameVersion"));
+    }
+
+    [Fact]
+    public async Task Files_use_the_exact_version_when_it_has_any()
+    {
+        var (result, handler) = await ListFilesAsync(ServerType.Paper, "26.4.1", new StubHandler().Json(FileListBody(1)));
+
+        Assert.True(result.VersionMatched);
+        Assert.Single(result.Files);
+        Assert.Equal("26.4.1", QueryParam(Assert.Single(handler.RequestUris), "gameVersion"));
+    }
+
+    [Fact]
+    public async Task Files_fall_back_to_the_version_without_its_patch_number()
+    {
+        var (result, handler) = await ListFilesAsync(ServerType.Paper, "26.4.1", new StubHandler().Json(NoFiles).Json(FileListBody(1)));
+
+        Assert.True(result.VersionMatched);
+        Assert.Single(result.Files);
+        Assert.Equal("26.4", QueryParam(handler.RequestUris[1], "gameVersion"));
+    }
+
+    [Theory]
+    [InlineData("26.4.1", 3)]
+    [InlineData("26.4", 2)] // nothing shorter to try
+    public async Task Files_list_every_version_marked_unmatched_when_none_is_tagged_for_the_server(string version, int requests)
+    {
+        var handler = new StubHandler();
+        for (var i = 1; i < requests; i++) handler.Json(NoFiles);
+
+        var (result, _) = await ListFilesAsync(ServerType.Paper, version, handler.Json(FileListBody(1)));
+
+        Assert.False(result.VersionMatched);
+        Assert.Single(result.Files);
+        Assert.Equal(requests, handler.RequestUris.Count);
+        Assert.DoesNotContain("gameVersion", handler.RequestUris[^1].Query);
+    }
+
+    [Fact]
+    public async Task Files_for_a_mod_never_fall_back_to_another_version()
+    {
+        var (result, handler) = await ListFilesAsync(ServerType.Fabric, "1.21.4", new StubHandler().Json(NoFiles));
+
+        Assert.Empty(result.Files);
+        Assert.Single(handler.RequestUris);
+    }
+
+    [Fact]
+    public async Task Install_warns_about_a_required_dependency_with_no_matching_file()
+    {
+        await using var started = await StartedSupervisor.CreateAsync(ServerType.Paper, "26.4.1");
+        const string mainFileBody = """
+            {"data":{"id":999,"modId":100,"fileName":"main.jar","downloadUrl":"https://cdn.example/main.jar","fileLength":5,"gameVersions":[],
+             "dependencies":[{"modId":200,"relationType":3}]}}
+            """;
+        var handler = new StubHandler()
+            .Json(mainFileBody).Bytes("main-bytes").Json("""{"data":{"name":"Main Plugin"}}""")
+            .Json(NoFiles).Json(NoFiles).Json("""{"data":{"name":"Vault"}}""");
+
+        var result = await NewService(handler, started.ApiKey, started.Settings)
+            .InstallAsync(started.Supervisor, 100, 999, includeDependencies: true, CancellationToken.None);
+
+        Assert.Equal(100, Assert.Single(result.Installed).ModId);
+        Assert.Contains("Vault", Assert.Single(result.Warnings));
+    }
+
     // ── Check for updates ────────────────────────────────────────────────
 
     // GetFileAsync's single-file shape ({"data": {...}}), for install calls.
@@ -631,7 +722,9 @@ public class CurseForgeServiceTests
         await NewService(new StubHandler().Json(SimpleFileBody(1)).Bytes("bytes").Json("""{"data":{"name":"My Plugin"}}"""), started.ApiKey, started.Settings)
             .InstallAsync(started.Supervisor, 100, 1, includeDependencies: false, CancellationToken.None);
 
-        var checker = NewService(new StubHandler().Json("""{"data":[]}"""), started.ApiKey, started.Settings);
+        // Exactly two responses: the exact version, then "1.21". A third request (all versions)
+        // would throw — an update must never be offered from files for other versions.
+        var checker = NewService(new StubHandler().Json("""{"data":[]}""").Json("""{"data":[]}"""), started.ApiKey, started.Settings);
 
         var status = Assert.Single(await checker.CheckUpdatesAsync(ProfileFor(started), CancellationToken.None));
 
