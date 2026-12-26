@@ -1,6 +1,7 @@
 using System.IO.Compression;
 using CraftConsole.Core.Models;
 using CraftConsole.Infrastructure.Config;
+using System.Text.RegularExpressions;
 
 namespace CraftConsole.Web.Services;
 
@@ -8,7 +9,7 @@ namespace CraftConsole.Web.Services;
 /// Manages backup job definitions (persisted to backups.json) and runs them:
 /// each run zips the job's source files/folders into a timestamped archive.
 /// </summary>
-public sealed class BackupService
+public sealed partial class BackupService
 {
     private readonly EventBroker _broker;
     private readonly ILogger<BackupService> _log;
@@ -19,6 +20,7 @@ public sealed class BackupService
     private readonly object _lock = new();
     private List<BackupJob>? _jobs;
     private readonly HashSet<Guid> _running = [];
+    private readonly SemaphoreSlim _saveGate = new(1, 1);
 
     /// <summary>How long to wait for the server to confirm a world save before zipping anyway.</summary>
     internal TimeSpan SaveTimeout { get; set; } = TimeSpan.FromSeconds(30);
@@ -116,7 +118,9 @@ public sealed class BackupService
         {
             var (zipPath, skipped) = await RunPausedAsync(job);
             job.LastRun = DateTimeOffset.UtcNow;
-            PruneArchives(job);
+            // An older archive may hold the only copy of a source that has gone missing.
+            if (job.SourcePaths.Where(p => !string.IsNullOrWhiteSpace(p)).All(Path.Exists))
+                PruneArchives(job);
             await SaveAndPublishAsync();
             _broker.Publish("backup-run",
                 new { job.Id, job.Name, Phase = "done", ZipPath = zipPath, Skipped = skipped });
@@ -189,6 +193,22 @@ public sealed class BackupService
         }
     }
 
+    [GeneratedRegex(@"_\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}\.zip(\.partial)?$", RegexOptions.IgnoreCase)]
+    private static partial Regex ArchiveSuffix();
+
+    /// <summary>
+    /// Whether this job wrote the archive. The whole name has to match: "world_*.zip" would
+    /// also take in everything belonging to a job called "world_nether".
+    /// </summary>
+    private static bool IsArchiveOf(BackupJob job, string fileName)
+        => ArchiveSuffix().Match(fileName) is { Success: true } suffix
+            && string.Equals(fileName[..suffix.Index], job.Name,
+                OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
+
+    /// <summary>One the user renamed, e.g. "world_before-update.zip": can be restored, never deleted.</summary>
+    private static bool IsRenamedArchiveOf(BackupJob job, string fileName)
+        => !ArchiveSuffix().IsMatch(fileName) && fileName.StartsWith(job.Name + "_", StringComparison.Ordinal);
+
     /// <summary>Deletes the oldest archives beyond the job's KeepLast.</summary>
     private void PruneArchives(BackupJob job)
     {
@@ -197,7 +217,8 @@ public sealed class BackupService
         try
         {
             var stale = new DirectoryInfo(job.DestinationPath)
-                .EnumerateFiles($"{job.Name}_*.zip")
+                .EnumerateFiles("*.zip")
+                .Where(f => IsArchiveOf(job, f.Name))
                 .OrderByDescending(f => f.LastWriteTimeUtc)
                 .Skip(job.KeepLast.Value);
 
@@ -237,7 +258,8 @@ public sealed class BackupService
             if (!Directory.Exists(job.DestinationPath)) return [];
 
             return [.. new DirectoryInfo(job.DestinationPath)
-                .EnumerateFiles($"{job.Name}_*.zip")
+                .EnumerateFiles("*.zip")
+                .Where(f => IsArchiveOf(job, f.Name) || IsRenamedArchiveOf(job, f.Name))
                 .OrderByDescending(f => f.LastWriteTimeUtc)
                 .Select(f => new ArchiveInfo(f.Name, f.Length, f.LastWriteTimeUtc))];
         }
@@ -336,15 +358,25 @@ public sealed class BackupService
         {
             using (var archive = ZipFile.Open(partialPath, ZipArchiveMode.Create))
             {
-                foreach (var source in job.SourcePaths)
+                foreach (var (source, entryRoot) in NameSources(job.SourcePaths))
                 {
                     if (File.Exists(source))
-                        AddFile(archive, source, Path.GetFileName(source), job.Compression, skipped);
+                        AddFile(archive, source, entryRoot, job.Compression, skipped);
                     else if (Directory.Exists(source))
-                        AddDirectory(archive, source, Path.GetFileName(source.TrimEnd('/', '\\')),
-                            job.Compression, skipped);
+                        AddDirectory(archive, source, entryRoot, job.DestinationPath, job.Compression, skipped);
+                    else
+                        skipped.Add(source);
                 }
             }
+
+            // Reported as a failure: an empty archive counted as a success and, with KeepLast,
+            // pushed out the last good one.
+            using (var written = ZipFile.OpenRead(partialPath))
+                if (written.Entries.Count == 0)
+                    throw new InvalidOperationException(skipped.Count > 0
+                        ? $"Nothing was backed up. Not found or not readable: {string.Join(", ", skipped.Take(3))}"
+                        : "Nothing was backed up: the source folders are empty.");
+
             File.Move(partialPath, zipPath, overwrite: true);
         }
         catch
@@ -355,12 +387,48 @@ public sealed class BackupService
         return (zipPath, skipped);
     }
 
+    /// <summary>
+    /// The name each source gets inside the archive: its own, or with its parent folder in
+    /// front ("survival/world") where two sources share one and would overwrite each other
+    /// when restored.
+    /// </summary>
+    internal static List<(string Source, string EntryRoot)> NameSources(IEnumerable<string> sources)
+    {
+        var all = sources.Where(s => !string.IsNullOrWhiteSpace(s))
+            .Select(s => s.Trim().TrimEnd('/', '\\'))
+            .Distinct().ToList();
+        var shared = all.GroupBy(Path.GetFileName, StringComparer.OrdinalIgnoreCase)
+            .Where(g => g.Count() > 1).SelectMany(g => g).ToHashSet();
+
+        var used = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        List<(string, string)> named = [];
+        foreach (var source in all)
+        {
+            var name = Path.GetFileName(source);
+            if (shared.Contains(source) && Path.GetFileName(Path.GetDirectoryName(source)) is { Length: > 0 } parent)
+                name = $"{parent}/{name}";
+
+            var unique = name;
+            for (var n = 2; !used.Add(unique); n++) unique = $"{name} ({n})";
+            named.Add((source, unique));
+        }
+        return named;
+    }
+
     private static void AddDirectory(
-        ZipArchive archive, string directory, string entryRoot, CompressionLevel compression,
+        ZipArchive archive, string directory, string entryRoot, string destination, CompressionLevel compression,
         List<string> skipped)
     {
+        var destinationRoot = Path.TrimEndingDirectorySeparator(Path.GetFullPath(destination));
         foreach (var file in Directory.GetFiles(directory, "*", SearchOption.AllDirectories))
         {
+            // Backing up a folder that holds the backups would put every earlier archive, and
+            // the one being written, inside the new one.
+            if (ArchiveSuffix().IsMatch(file)
+                && string.Equals(Path.GetDirectoryName(Path.GetFullPath(file)), destinationRoot,
+                    OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
+                continue;
+
             var relative = Path.GetRelativePath(directory, file);
             var entryName = Path.Combine(entryRoot, relative).Replace('\\', '/');
             AddFile(archive, file, entryName, compression, skipped);
@@ -393,6 +461,10 @@ public sealed class BackupService
     private async Task SaveAndPublishAsync()
     {
         _broker.Publish("backups", new { Jobs = await SnapshotAsync() });
-        await _store.SaveAsync(await SnapshotAsync());
+
+        // The snapshot is taken inside the gate, so an older list can't be written last.
+        await _saveGate.WaitAsync();
+        try { await _store.SaveAsync(await SnapshotAsync()); }
+        finally { _saveGate.Release(); }
     }
 }

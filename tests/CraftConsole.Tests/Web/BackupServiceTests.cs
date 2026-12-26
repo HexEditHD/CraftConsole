@@ -99,7 +99,7 @@ public class BackupServiceTests : IDisposable
         Directory.CreateDirectory(DestDir);
         for (var i = 0; i < count; i++)
         {
-            var path = Path.Combine(DestDir, $"{name}_old{i}.zip");
+            var path = Path.Combine(DestDir, $"{name}_2020-01-0{i + 1}_00-00-00.zip");
             File.WriteAllText(path, "x");
             // Older index = older file, all well before the run about to happen.
             File.SetLastWriteTimeUtc(path, DateTime.UtcNow.AddDays(-(count - i)));
@@ -120,10 +120,10 @@ public class BackupServiceTests : IDisposable
         var names = Directory.GetFiles(DestDir, "World_*.zip").Select(Path.GetFileName).ToList();
         Assert.Equal(3, names.Count);
         // The two oldest seeded archives are gone; the two newest seeded ones and the fresh one stay.
-        Assert.DoesNotContain("World_old0.zip", names);
-        Assert.DoesNotContain("World_old1.zip", names);
-        Assert.Contains("World_old3.zip", names);
-        Assert.Contains("World_old2.zip", names);
+        Assert.DoesNotContain("World_2020-01-01_00-00-00.zip", names);
+        Assert.DoesNotContain("World_2020-01-02_00-00-00.zip", names);
+        Assert.Contains("World_2020-01-04_00-00-00.zip", names);
+        Assert.Contains("World_2020-01-03_00-00-00.zip", names);
     }
 
     [Fact]
@@ -328,6 +328,116 @@ public class BackupServiceTests : IDisposable
         await WaitForArchiveAsync();
 
         Assert.Single(Directory.GetFiles(DestDir, "*.zip"));
+    }
+
+    // ── Backups that would lose data ──────────────────────────────────────
+
+    private async Task<BackupJob> AddJobAsync(string name, int? keepLast, params string[] sources)
+        => await _backups.AddAsync(new BackupJob
+        {
+            Name = name, SourcePaths = [.. sources], DestinationPath = DestDir, KeepLast = keepLast,
+            Compression = CompressionLevel.Fastest,
+        });
+
+    private string SeedWorld(string server, string content)
+    {
+        var world = Path.Combine(_root, server, "world");
+        Directory.CreateDirectory(world);
+        File.WriteAllText(Path.Combine(world, "level.dat"), content);
+        return world;
+    }
+
+    [Fact]
+    public async Task Retention_leaves_a_job_with_a_longer_name_alone()
+    {
+        SeedOldArchives("world_nether", 2);
+        var job = await AddJobAsync("world", keepLast: 1, SeedWorld("a", "A"));
+
+        await _backups.RunAsync(job.Id);
+
+        Assert.Equal(2, Directory.GetFiles(DestDir, "world_nether_*.zip").Length);
+        Assert.Single((await _backups.ListArchivesAsync(job.Id))!);
+    }
+
+    [Fact]
+    public async Task An_archive_the_user_renamed_is_listed_but_never_deleted()
+    {
+        Directory.CreateDirectory(DestDir);
+        File.WriteAllText(Path.Combine(DestDir, "world_before-update.zip"), "x");
+        var job = await AddJobAsync("world", keepLast: 1, SeedWorld("a", "A"));
+
+        await _backups.RunAsync(job.Id);
+
+        Assert.Contains(await _backups.ListArchivesAsync(job.Id) ?? [], a => a.FileName == "world_before-update.zip");
+    }
+
+    [Fact]
+    public async Task A_missing_world_fails_the_run_and_keeps_the_last_good_archive()
+    {
+        var world = SeedWorld("a", "A");
+        var job = await AddJobAsync("world", keepLast: 1, world);
+        await _backups.RunAsync(job.Id);
+        var good = Assert.Single(Directory.GetFiles(DestDir));
+        Directory.Move(world, world + "-moved");
+        var (reader, subscription) = _broker.Subscribe();
+        using var _ = subscription;
+
+        await _backups.RunAsync(job.Id);
+
+        Assert.Equal(good, Assert.Single(Directory.GetFiles(DestDir)));
+        var phases = new List<string>();
+        while (reader.TryRead(out var e)) if (e.Event == "backup-run") phases.Add(e.Json);
+        Assert.Contains(phases, p => p.Contains("Nothing was backed up"));
+    }
+
+    [Fact]
+    public async Task Old_archives_are_kept_while_one_source_is_missing()
+    {
+        SeedOldArchives("world", 2);
+        var job = await AddJobAsync("world", keepLast: 1, SeedWorld("a", "A"), Path.Combine(_root, "gone"));
+
+        await _backups.RunAsync(job.Id);
+
+        Assert.Equal(3, Directory.GetFiles(DestDir, "*.zip").Length);
+    }
+
+    [Fact]
+    public async Task Two_worlds_with_the_same_folder_name_both_come_back()
+    {
+        var job = await AddJobAsync("both", null, SeedWorld("survival", "S"), SeedWorld("creative", "C"));
+        await _backups.RunAsync(job.Id);
+        var archive = Assert.Single((await _backups.ListArchivesAsync(job.Id))!);
+        var target = Path.Combine(_root, "restored");
+
+        await _backups.RestoreAsync(job.Id, archive.FileName, target);
+
+        Assert.Equal("S", File.ReadAllText(Path.Combine(target, "survival", "world", "level.dat")));
+        Assert.Equal("C", File.ReadAllText(Path.Combine(target, "creative", "world", "level.dat")));
+    }
+
+    [Fact]
+    public async Task Earlier_archives_inside_the_source_are_left_out()
+    {
+        SeedWorld("backups", "W"); // DestDir is _root/backups, which is also the source here
+        SeedOldArchives("all", 2);
+        var job = await AddJobAsync("all", null, DestDir);
+
+        await _backups.RunAsync(job.Id);
+
+        var newest = (await _backups.ListArchivesAsync(job.Id))![0].FileName;
+        using var zip = ZipFile.OpenRead(Path.Combine(DestDir, newest));
+        Assert.Equal("backups/world/level.dat", Assert.Single(zip.Entries).FullName);
+    }
+
+    [Fact]
+    public async Task Settings_changed_at_the_same_moment_are_all_saved()
+    {
+        var settings = new SettingsHolder(DataDir);
+
+        await Task.WhenAll(Enumerable.Range(0, 40).Select(_ => Task.Run(
+            () => settings.UpdateAsync(s => s.MaxConsoleLines++))));
+
+        Assert.Equal(2040, new SettingsHolder(DataDir).Current.MaxConsoleLines);
     }
 
     // ── Listing archives ──────────────────────────────────────────────────
