@@ -4,7 +4,8 @@ using System.Text.Json;
 namespace CraftConsole.Infrastructure.Http;
 
 public record CurseForgeSearchHit(
-    int ModId, string Slug, string Name, string Summary, string Author, string? IconUrl, long Downloads);
+    int ModId, string Slug, string Name, string Summary, string Author, string? IconUrl, long Downloads,
+    bool ClientOnly);
 
 public record CurseForgeSearchResult(List<CurseForgeSearchHit> Hits, int TotalHits);
 
@@ -97,7 +98,9 @@ public class CurseForgeClient
             "sortField=2", "sortOrder=desc"];
         if (!string.IsNullOrEmpty(query)) qs.Add($"searchFilter={Uri.EscapeDataString(query)}");
         if (modLoaderType is { } mlt) qs.Add($"modLoaderType={mlt}");
-        if (!string.IsNullOrEmpty(gameVersion)) qs.Add($"gameVersion={Uri.EscapeDataString(gameVersion)}");
+        if (WithoutPatch(gameVersion) is { } shorter)
+            qs.Add($"gameVersions={Uri.EscapeDataString(JsonSerializer.Serialize(new[] { gameVersion, shorter }))}");
+        else if (!string.IsNullOrEmpty(gameVersion)) qs.Add($"gameVersion={Uri.EscapeDataString(gameVersion)}");
 
         using var d = await GetJsonAsync($"{BaseUrl}/mods/search?{string.Join("&", qs)}", apiKey, ct);
         var root = d.RootElement;
@@ -114,7 +117,8 @@ public class CurseForgeClient
                 && logo.TryGetProperty("thumbnailUrl", out var thumb) && thumb.ValueKind == JsonValueKind.String
                 ? thumb.GetString() : null,
             m.TryGetProperty("downloadCount", out var dl) && dl.ValueKind == JsonValueKind.Number && dl.TryGetDouble(out var downloads)
-                ? (long)downloads : 0))
+                ? (long)downloads : 0,
+            IsClientOnly(m)))
             .ToList();
 
         var total = root.TryGetProperty("pagination", out var pagination) && pagination.TryGetProperty("totalCount", out var tc)
@@ -122,6 +126,28 @@ public class CurseForgeClient
             : hits.Count;
 
         return new CurseForgeSearchResult(hits, total);
+    }
+
+    /// <summary>
+    /// "26.4" for "26.4.1", or null when there is no patch number. Authors often tag only the
+    /// shorter form for every patch release, and CurseForge matches versions exactly.
+    /// </summary>
+    public static string? WithoutPatch(string? gameVersion)
+        => gameVersion?.Split('.') is [var major, var minor, _] ? $"{major}.{minor}" : null;
+
+    /// <summary>
+    /// CurseForge lists "Client" and "Server" among a file's game versions. Older files have
+    /// neither, so only the ones that say something count.
+    /// </summary>
+    private static bool IsClientOnly(JsonElement mod)
+    {
+        if (!mod.TryGetProperty("latestFiles", out var files) || files.ValueKind != JsonValueKind.Array) return false;
+        var sides = files.EnumerateArray()
+            .Select(f => f.TryGetProperty("gameVersions", out var gv) && gv.ValueKind == JsonValueKind.Array
+                ? gv.EnumerateArray().Select(g => g.GetString()).ToList() : [])
+            .Where(tags => tags.Contains("Client") || tags.Contains("Server"))
+            .ToList();
+        return sides.Count > 0 && sides.All(tags => !tags.Contains("Server"));
     }
 
     /// <summary>

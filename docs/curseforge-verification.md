@@ -17,6 +17,8 @@ mods, files and downloads worked, and started working some minutes later without
 | 1. `gameVersion` for plugins | **Unreliable, as suspected.** Matching is exact: WorldGuard files tagged `26.4` are not returned for `26.4.1`. The file list now falls back to `26.4`, then to all versions; plugin search no longer sends `gameVersion`. |
 | 1. Search itself | Works. `gameVersion` hid WorldEdit and Vault from a 26.4.1 server. The default order also buried the obvious result (WorldGuard was not in the first 24 hits for "worldguard"), so the panel now sorts by popularity. |
 | 2. Class and loader ids | Correct. |
+| 1. `gameVersion` for mods | Also loose on 26.4.1: Curios API, Kotlin for Forge and Lootr had only `26.4` files. Mods now fall back to `26.4` for the same loader, and search asks for both. |
+| Client-only mods | `Client`/`Server` appear among a file's `gameVersions`; older files have neither. |
 | 3. Page size and order | Newest first already. 100 per page also works; the panel keeps 50. |
 | 4. Rate limiting | **Still open** — 400 requests for one mod in under two seconds (possibly served from CurseForge's cache) got no 429, so the real response and its headers are unseen. Only the unit tests cover it. |
 | 5. Distribution disabled | 403 from `/download-url`, as assumed (EssentialsX). |

@@ -1,3 +1,4 @@
+using System.Net;
 using CraftConsole.Core.Models;
 using CraftConsole.Infrastructure.Config;
 using CraftConsole.Infrastructure.Http;
@@ -102,64 +103,113 @@ public sealed class ModrinthService
             throw new InvalidOperationException($"{profile.Type} has no plugin or mod system to install into.");
 
         var version = await _client.GetVersionAsync(versionId, ct);
-        var required = version.Dependencies.Where(d => d.DependencyType == "required").ToList();
+        // Worked out before anything is written, so a failed lookup leaves the server untouched.
+        var (toInstall, missing) = await ResolveDependenciesAsync(sup, version, ct);
 
-        if (required.Count > 0 && !includeDependencies)
+        if (toInstall.Count + missing.Count > 0 && !includeDependencies)
         {
             List<ModrinthRequiredDependency> deps = [];
-            foreach (var dep in required)
-            {
-                var projectId = dep.ProjectId
-                    ?? (dep.VersionId is { } vid ? (await _client.GetVersionAsync(vid, ct)).ProjectId : null);
-                if (projectId is null) continue;
-                deps.Add(new ModrinthRequiredDependency(projectId, await _client.GetProjectTitleAsync(projectId, ct)));
-            }
+            foreach (var id in toInstall.Select(v => v.ProjectId).Concat(missing))
+                deps.Add(new ModrinthRequiredDependency(id, await TitleOrIdAsync(id, ct)));
             return new ModrinthInstallResult(true, deps, [], []);
         }
 
         List<ModrinthInstall> installed = [];
         List<string> warnings = [];
-        var (primary, primaryWarning) = await InstallOneAsync(sup, version, ct);
-        installed.Add(primary);
+        var (primary, primaryWarning) = await InstallOneAsync(sup, version, isDependency: false, ct);
+        installed.Add(primary!);
         if (primaryWarning is not null) warnings.Add(primaryWarning);
 
-        if (includeDependencies)
+        foreach (var dep in toInstall)
         {
-            var (_, loaders) = LoaderInfo(profile.Type);
-            foreach (var dep in required)
+            // The file the user asked for is in place by now, so a dependency that can't be
+            // fetched is something to tell them about, not a failed install.
+            try
             {
-                ModrinthVersion? depVersion = null;
-                if (dep.VersionId is { } vid)
-                {
-                    depVersion = await _client.GetVersionAsync(vid, ct);
-                }
-                else if (dep.ProjectId is { } pid)
-                {
-                    var versions = await _client.GetProjectVersionsAsync(pid, loaders, profile.MinecraftVersion, ct);
-                    depVersion = versions.Count > 0 ? versions[0] : null;
-                }
-                // No compatible version found for this dependency — skip it rather
-                // than failing the whole install; the primary file already succeeded.
-                if (depVersion is not null)
-                {
-                    var (depInstall, depWarning) = await InstallOneAsync(sup, depVersion, ct);
-                    installed.Add(depInstall);
-                    if (depWarning is not null) warnings.Add(depWarning);
-                }
+                var (depInstall, depWarning) = await InstallOneAsync(sup, dep, isDependency: true, ct);
+                if (depInstall is not null) installed.Add(depInstall);
+                if (depWarning is not null) warnings.Add(depWarning);
+            }
+            catch (Exception ex) when (ex is InvalidOperationException or HttpRequestException)
+            {
+                warnings.Add($"A required dependency was not installed: {ex.Message}");
             }
         }
+        foreach (var id in missing)
+            warnings.Add($"\"{await TitleOrIdAsync(id, ct)}\" is listed as required but has no file for this server, so it was not installed.");
 
         return new ModrinthInstallResult(false, [], installed, warnings);
     }
 
-    private async Task<(ModrinthInstall Install, string? Warning)> InstallOneAsync(
+    /// <summary>
+    /// Every required dependency, including those of the dependencies themselves, that isn't
+    /// installed yet. Missing holds the ones with no version for this server.
+    /// </summary>
+    private async Task<(List<ModrinthVersion> ToInstall, List<string> Missing)> ResolveDependenciesAsync(
         ServerSupervisor sup, ModrinthVersion version, CancellationToken ct)
+    {
+        var profile = sup.ActiveProfile!;
+        var (_, loaders) = LoaderInfo(profile.Type);
+        var dir = Path.Combine(profile.WorkingDirectory, TargetFolder(profile.Type));
+        var present = (await ListInstalledAsync(sup))
+            .Where(i => File.Exists(Path.Combine(dir, i.FileName))).Select(i => i.ProjectId).ToHashSet();
+
+        List<ModrinthVersion> toInstall = [];
+        List<string> missing = [];
+        HashSet<string> seen = [version.ProjectId];
+        Queue<ModrinthDependency> pending = new(RequiredBy(version));
+        while (pending.TryDequeue(out var dep))
+        {
+            if (dep.ProjectId is { } known && seen.Contains(known)) continue;
+
+            ModrinthVersion? pick = null;
+            try
+            {
+                if (dep.VersionId is { } versionId)
+                    pick = await _client.GetVersionAsync(versionId, ct);
+                else if (dep.ProjectId is { } id
+                         && await _client.GetProjectVersionsAsync(id, loaders, profile.MinecraftVersion, ct) is { Count: > 0 } versions)
+                    pick = NewestFile.Pick(versions, v => v.VersionType);
+            }
+            catch (HttpRequestException ex) when (ex.StatusCode == HttpStatusCode.NotFound) { /* deleted: counts as missing */ }
+
+            // A dependency may name only a version, so its project can be unknown until here.
+            // One that names neither is just a file name, which there is no way to look up.
+            if ((pick?.ProjectId ?? dep.ProjectId) is not { } projectId || !seen.Add(projectId)) continue;
+
+            if (pick is null)
+            {
+                if (!present.Contains(projectId)) missing.Add(projectId);
+                continue;
+            }
+            // The same file may have come from CurseForge or by hand, which isn't tracked here.
+            if (!present.Contains(projectId) && !File.Exists(Path.Combine(dir, Path.GetFileName(PrimaryFile(pick).FileName)))) toInstall.Add(pick);
+            foreach (var next in RequiredBy(pick)) pending.Enqueue(next);
+        }
+        return (toInstall, missing);
+
+        static IEnumerable<ModrinthDependency> RequiredBy(ModrinthVersion v)
+            => v.Dependencies.Where(d => d.DependencyType == "required");
+    }
+
+    /// <summary>A dependency can point at a project that has since been deleted.</summary>
+    private async Task<string> TitleOrIdAsync(string projectId, CancellationToken ct)
+    {
+        try { return await _client.GetProjectTitleAsync(projectId, ct); }
+        catch (HttpRequestException ex) when (ex.StatusCode == HttpStatusCode.NotFound) { return $"Modrinth project {projectId}"; }
+    }
+
+    private static ModrinthFile PrimaryFile(ModrinthVersion version)
+        => version.Files.FirstOrDefault(f => f.Primary) ?? version.Files.First();
+
+    private async Task<(ModrinthInstall? Install, string? Warning)> InstallOneAsync(
+        ServerSupervisor sup, ModrinthVersion version, bool isDependency, CancellationToken ct)
     {
         var profile = sup.ActiveProfile!;
         var dir = Path.Combine(profile.WorkingDirectory, TargetFolder(profile.Type));
         Directory.CreateDirectory(dir);
 
-        var file = version.Files.FirstOrDefault(f => f.Primary) ?? version.Files.First();
+        var file = PrimaryFile(version);
         // Modrinth-supplied, not user input, but it still flows into a filesystem
         // path — GetFileName strips any directory component defensively.
         var fileName = Path.GetFileName(file.FileName);
@@ -169,7 +219,9 @@ public sealed class ModrinthService
         // clean up the old file when the new one has a different name.
         var previousFileName = (await LoadAsync())
             .FirstOrDefault(i => i.ServerId == sup.ServerId && i.ProjectId == version.ProjectId)?.FileName;
-        var warning = await InstalledJarWriter.WriteAsync(_downloader, file.Url, dir, fileName, previousFileName, ct);
+        var (written, warning) = await InstalledJarWriter.WriteAsync(
+            _downloader, file.Url, dir, fileName, previousFileName, isDependency, ct);
+        if (!written) return (null, null);
 
         var install = new ModrinthInstall
         {
@@ -219,7 +271,7 @@ public sealed class ModrinthService
                     continue;
                 }
 
-                var latest = versions[0];
+                var latest = NewestFile.Pick(versions, v => v.VersionType, v => v.Id == install.VersionId);
                 result.Add(new ModrinthUpdateStatus(
                     install.ProjectId, install.VersionId, install.VersionNumber,
                     latest.Id, latest.VersionNumber, latest.VersionType, latest.DatePublished,

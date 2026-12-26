@@ -324,7 +324,7 @@ public class CurseForgeServiceTests
             {"data":{"id":999,"modId":100,"fileName":"main.jar","downloadUrl":"https://cdn.example/main.jar","fileLength":5,"gameVersions":[],
              "dependencies":[{"modId":200,"relationType":3}]}}
             """;
-        var handler = new StubHandler().Json(mainFileBody).Json("""{"data":{"name":"Dependency Mod"}}""");
+        var handler = new StubHandler().Json(mainFileBody).Json(FileListBody(888, modId: 200)).Json("""{"data":{"name":"Dependency Mod"}}""");
         var service = NewService(handler, started.ApiKey, started.Settings);
 
         var result = await service.InstallAsync(started.Supervisor, 100, 999, includeDependencies: false, CancellationToken.None);
@@ -352,9 +352,9 @@ public class CurseForgeServiceTests
             """;
         var handler = new StubHandler()
             .Json(mainFileBody)
+            .Json(depFilesBody)
             .Bytes("main-bytes")
             .Json("""{"data":{"name":"Main Plugin"}}""")
-            .Json(depFilesBody)
             .Bytes("dep-bytes")
             .Json("""{"data":{"name":"Dependency Mod"}}""");
         var service = NewService(handler, started.ApiKey, started.Settings);
@@ -592,7 +592,7 @@ public class CurseForgeServiceTests
             await service.SearchAsync(new ServerProfile { Name = "x", Type = type, MinecraftVersion = "26.4.1" }, "q", 0, 20, CancellationToken.None);
 
         Assert.DoesNotContain("gameVersion", handler.RequestUris[0].Query);
-        Assert.Equal("26.4.1", QueryParam(handler.RequestUris[1], "gameVersion"));
+        Assert.Equal("""["26.4.1","26.4"]""", QueryParam(handler.RequestUris[1], "gameVersions"));
     }
 
     [Fact]
@@ -632,12 +632,110 @@ public class CurseForgeServiceTests
     }
 
     [Fact]
-    public async Task Files_for_a_mod_never_fall_back_to_another_version()
+    public async Task Files_for_a_mod_fall_back_to_the_shorter_version_for_the_same_loader_but_no_further()
     {
-        var (result, handler) = await ListFilesAsync(ServerType.Fabric, "1.21.4", new StubHandler().Json(NoFiles));
+        var (found, handler) = await ListFilesAsync(ServerType.NeoForge, "26.4.1", new StubHandler().Json(NoFiles).Json(FileListBody(1)));
 
-        Assert.Empty(result.Files);
-        Assert.Single(handler.RequestUris);
+        Assert.False(found.VersionMatched); // so the user is told
+        Assert.Single(found.Files);
+        Assert.Equal("26.4", QueryParam(handler.RequestUris[1], "gameVersion"));
+        Assert.Equal("6", QueryParam(handler.RequestUris[1], "modLoaderType"));
+
+        var (none, _) = await ListFilesAsync(ServerType.NeoForge, "26.4.1", new StubHandler().Json(NoFiles).Json(NoFiles));
+        Assert.Empty(none.Files);
+    }
+
+    // ── Dependencies ─────────────────────────────────────────────────────
+
+    private static string FileJson(int modId, int[] requires, string? url = "auto", string channel = "1", int id = 0) => $$"""
+        {"id":{{(id == 0 ? modId * 10 : id)}},"modId":{{modId}},"fileName":"mod{{modId}}.jar","fileLength":5,"gameVersions":[],"releaseType":{{channel}},
+         "downloadUrl":{{(url is null ? "null" : $"\"https://cdn.example/{modId}.jar\"")}},
+         "dependencies":[{{string.Join(",", requires.Select(r => $$"""{"modId":{{r}},"relationType":3}"""))}}]}
+        """;
+    private static string One(string file) => $$"""{"data":{{file}} }""";
+    private static string Many(params string[] files) => $$"""{"data":[{{string.Join(",", files)}}]}""";
+    private static string Named(string name) => $$"""{"data":{"name":"{{name}}"} }""";
+
+    [Fact]
+    public async Task Install_follows_dependencies_of_dependencies_and_survives_a_cycle()
+    {
+        await using var started = await StartedSupervisor.CreateAsync(ServerType.Fabric);
+        var ask = new StubHandler()
+            .Json(One(FileJson(1, [2]))).Json(Many(FileJson(2, [3, 1]))).Json(Many(FileJson(3, [2])))
+            .Json(Named("Balm")).Json(Named("Fabric API"));
+
+        var question = await NewService(ask, started.ApiKey, started.Settings)
+            .InstallAsync(started.Supervisor, 1, 10, includeDependencies: false, CancellationToken.None);
+
+        Assert.Equal(["Balm", "Fabric API"], question.RequiredDependencies.Select(d => d.ModName));
+
+        var install = new StubHandler()
+            .Json(One(FileJson(1, [2]))).Json(Many(FileJson(2, [3, 1]))).Json(Many(FileJson(3, [2])))
+            .Bytes("a").Json(Named("Waystones")).Bytes("b").Json(Named("Balm")).Bytes("c").Json(Named("Fabric API"));
+        var result = await NewService(install, started.ApiKey, started.Settings)
+            .InstallAsync(started.Supervisor, 1, 10, includeDependencies: true, CancellationToken.None);
+
+        Assert.Equal([1, 2, 3], result.Installed.Select(i => i.ModId));
+        Assert.Empty(result.Warnings);
+    }
+
+    [Fact]
+    public async Task Install_does_not_ask_about_or_fetch_a_dependency_that_is_already_installed()
+    {
+        await using var started = await StartedSupervisor.CreateAsync(ServerType.Fabric);
+        await NewService(new StubHandler().Json(One(FileJson(2, []))).Bytes("b").Json(Named("Balm")), started.ApiKey, started.Settings)
+            .InstallAsync(started.Supervisor, 2, 20, includeDependencies: false, CancellationToken.None);
+
+        var handler = new StubHandler().Json(One(FileJson(1, [2]))).Json(Many(FileJson(2, []))).Bytes("a").Json(Named("Waystones"));
+        var result = await NewService(handler, started.ApiKey, started.Settings)
+            .InstallAsync(started.Supervisor, 1, 10, includeDependencies: false, CancellationToken.None);
+
+        Assert.False(result.NeedsDependencyConfirmation);
+        Assert.Equal(1, Assert.Single(result.Installed).ModId);
+    }
+
+    [Fact]
+    public async Task Install_does_not_ask_about_a_dependency_whose_file_was_put_there_another_way()
+    {
+        await using var started = await StartedSupervisor.CreateAsync(ServerType.Fabric);
+        Directory.CreateDirectory(Path.Combine(started.WorkingDirectory, "mods"));
+        await File.WriteAllTextAsync(Path.Combine(started.WorkingDirectory, "mods", "mod2.jar"), "by hand");
+
+        var handler = new StubHandler().Json(One(FileJson(1, [2]))).Json(Many(FileJson(2, []))).Bytes("a").Json(Named("Main"));
+        var result = await NewService(handler, started.ApiKey, started.Settings)
+            .InstallAsync(started.Supervisor, 1, 10, includeDependencies: false, CancellationToken.None);
+
+        Assert.False(result.NeedsDependencyConfirmation);
+        Assert.Equal("by hand", await File.ReadAllTextAsync(Path.Combine(started.WorkingDirectory, "mods", "mod2.jar")));
+    }
+
+    [Fact]
+    public async Task Install_reports_a_blocked_dependency_as_a_warning_not_a_failure()
+    {
+        await using var started = await StartedSupervisor.CreateAsync(ServerType.Fabric);
+        var handler = new StubHandler()
+            .Json(One(FileJson(1, [2]))).Json(Many(FileJson(2, [], url: null)))
+            .Bytes("a").Json(Named("Main")).Status(HttpStatusCode.Forbidden);
+
+        var result = await NewService(handler, started.ApiKey, started.Settings)
+            .InstallAsync(started.Supervisor, 1, 10, includeDependencies: true, CancellationToken.None);
+
+        Assert.Equal(1, Assert.Single(result.Installed).ModId);
+        Assert.Contains("disabled third-party downloads", Assert.Single(result.Warnings));
+    }
+
+    [Fact]
+    public async Task Install_prefers_a_release_over_a_newer_beta_for_a_dependency()
+    {
+        await using var started = await StartedSupervisor.CreateAsync(ServerType.Fabric);
+        var handler = new StubHandler()
+            .Json(One(FileJson(1, [2]))).Json(Many(FileJson(2, [], channel: "2", id: 22), FileJson(2, [], id: 21)))
+            .Bytes("a").Json(Named("Main")).Bytes("b").Json(Named("Dep"));
+
+        var result = await NewService(handler, started.ApiKey, started.Settings)
+            .InstallAsync(started.Supervisor, 1, 10, includeDependencies: true, CancellationToken.None);
+
+        Assert.Equal(21, result.Installed.Single(i => i.ModId == 2).FileId);
     }
 
     [Fact]
@@ -649,8 +747,8 @@ public class CurseForgeServiceTests
              "dependencies":[{"modId":200,"relationType":3}]}}
             """;
         var handler = new StubHandler()
-            .Json(mainFileBody).Bytes("main-bytes").Json("""{"data":{"name":"Main Plugin"}}""")
-            .Json(NoFiles).Json(NoFiles).Json("""{"data":{"name":"Vault"}}""");
+            .Json(mainFileBody).Json(NoFiles).Json(NoFiles)
+            .Bytes("main-bytes").Json("""{"data":{"name":"Main Plugin"}}""").Json("""{"data":{"name":"Vault"}}""");
 
         var result = await NewService(handler, started.ApiKey, started.Settings)
             .InstallAsync(started.Supervisor, 100, 999, includeDependencies: true, CancellationToken.None);

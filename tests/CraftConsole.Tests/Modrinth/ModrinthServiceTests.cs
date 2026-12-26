@@ -324,9 +324,9 @@ public class ModrinthServiceTests
         // beyond resolving its own version and file.
         var handler = new StubHandler()
             .Json(mainVersionBody)
+            .Json(depVersionBody)
             .Bytes("main-bytes")
             .Json("""{"title":"Main Plugin"}""")
-            .Json(depVersionBody)
             .Bytes("dep-bytes")
             .Json("""{"title":"Dependency Plugin"}""");
         var service = NewService(handler, started.Settings);
@@ -341,6 +341,31 @@ public class ModrinthServiceTests
         Assert.Equal("main-bytes", await File.ReadAllTextAsync(Path.Combine(started.WorkingDirectory, "plugins", "main.jar")));
         Assert.Equal("dep-bytes", await File.ReadAllTextAsync(Path.Combine(started.WorkingDirectory, "plugins", "dep.jar")));
         Assert.Equal(2, (await service.ListInstalledAsync(started.Supervisor)).Count);
+    }
+
+    [Fact]
+    public async Task Install_follows_the_whole_chain_prefers_releases_and_skips_what_is_already_there()
+    {
+        await using var started = await StartedSupervisor.CreateAsync(ServerType.Fabric);
+        static string V(string project, string id, string type, params string[] requires) => $$"""
+            {"id":"{{id}}","project_id":"{{project}}","name":"n","version_number":"1","version_type":"{{type}}","game_versions":[],"loaders":["fabric"],
+             "dependencies":[{{string.Join(",", requires.Select(r => $$"""{"project_id":"{{r}}","dependency_type":"required"}"""))}}],
+             "files":[{"url":"https://cdn.example/{{id}}.jar","filename":"{{id}}.jar","primary":true,"size":1}]}
+            """;
+        await NewService(new StubHandler().Json(V("have", "have1", "release")).Bytes("h").Json("""{"title":"Have"}"""), started.Settings)
+            .InstallAsync(started.Supervisor, "have1", includeDependencies: false, CancellationToken.None);
+
+        var handler = new StubHandler()
+            .Json(V("main", "main1", "release", "a", "have"))
+            .Json($"[{V("a", "a2", "beta")},{V("a", "a1", "release", "b")}]")
+            .Json($"[{V("have", "have1", "release")}]")
+            .Json($"[{V("b", "b1", "release", "main")}]")
+            .Bytes("m").Json("""{"title":"Main"}""").Bytes("a").Json("""{"title":"A"}""").Bytes("b").Json("""{"title":"B"}""");
+        var result = await NewService(handler, started.Settings)
+            .InstallAsync(started.Supervisor, "main1", includeDependencies: true, CancellationToken.None);
+
+        Assert.Equal(["main1", "a1", "b1"], result.Installed.Select(i => i.VersionId));
+        Assert.Empty(result.Warnings);
     }
 
     [Fact]
