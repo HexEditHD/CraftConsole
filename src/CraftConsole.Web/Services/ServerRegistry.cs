@@ -111,16 +111,20 @@ public sealed class ServerRegistry
     /// single supervisor's DisposeAsync already skips this for an RCON
     /// connection (see its own doc comment); this just does that for all of
     /// them rather than one.
+    ///
+    /// All at once: a server may need its whole stop timeout to save, and systemd gives
+    /// the panel 120 seconds for all of them together.
     /// </summary>
     public async Task DisposeAllAsync()
     {
         List<ServerSupervisor> all;
         lock (_lock) all = [.. _supervisors.Values];
 
-        foreach (var supervisor in all)
+        // Task.Run so one server that is slow to take the command can't delay the others.
+        await Task.WhenAll(all.Select(supervisor => Task.Run(async () =>
         {
             try { await supervisor.DisposeAsync(); }
             catch { /* best-effort graceful stop on shutdown, same as before */ }
-        }
+        })));
     }
 }

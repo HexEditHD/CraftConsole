@@ -15,6 +15,7 @@
 //   stderr      write an unprefixed failure to stderr and exit non-zero
 //
 // CRAFTCONSOLE_FAKE_BOOT_MS overrides the boot delay (default 60ms).
+// CRAFTCONSOLE_FAKE_STOP_MS makes "stop" take that long, like saving a large world.
 // CRAFTCONSOLE_FAKE_LOG=1 also writes logs/latest.log, kept open like log4j does,
 // and shuts down cleanly on SIGTERM as a real server does.
 
@@ -103,6 +104,8 @@ while ((line = Console.ReadLine()) is not null)
 
             Log("INFO", "Stopping the server");
             Log("INFO", "Saving worlds");
+            if (int.TryParse(Environment.GetEnvironmentVariable("CRAFTCONSOLE_FAKE_STOP_MS"), out var stopMs))
+                await Task.Delay(stopMs);
             Log("INFO", "ThreadedAnvilChunkStorage: All dimensions are saved");
             return mode == "exitcode" ? 3 : 0;
 
