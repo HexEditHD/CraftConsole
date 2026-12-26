@@ -66,6 +66,17 @@ public class BackupLiveServerTests : IAsyncLifetime
         Assert.Single(Directory.GetFiles(Path.Combine(_root, "out"), "*.zip"));
     }
 
+    [Theory]
+    [InlineData("1.8.8", false)]
+    [InlineData("1.9.4", false)]
+    [InlineData("1.10", true)]
+    [InlineData("1.21.4", true)]
+    [InlineData("26.4.1", true)]
+    [InlineData("26.4-rc-2", true)]
+    [InlineData("", true)]
+    public void Old_versions_are_not_sent_a_flush_they_freeze_on(string version, bool canFlush)
+        => Assert.Equal(canFlush, BackupService.CanFlush(version));
+
     [Fact]
     public async Task A_stopped_server_is_left_alone()
     {

@@ -25,6 +25,9 @@ public sealed partial class BackupService
     /// <summary>How long to wait for the server to confirm a world save before zipping anyway.</summary>
     internal TimeSpan SaveTimeout { get; set; } = TimeSpan.FromSeconds(30);
 
+    /// <summary>Time for chunks still being written when a save can't be flushed.</summary>
+    internal TimeSpan UnflushedSaveDelay { get; set; } = TimeSpan.FromSeconds(5);
+
     // The registry is optional so a service with no servers to pause (tests, or
     // jobs with no ServerId) needs no wiring.
     public BackupService(
@@ -174,12 +177,18 @@ public sealed partial class BackupService
 
             // Registered before the command is sent so a fast reply can't be missed.
             var saved = supervisor.WaitForConsoleAsync(
-                e => e.Message.Contains("Saved the game", StringComparison.OrdinalIgnoreCase), SaveTimeout);
-            await supervisor.SendCommandAsync("save-all flush");
+                e => e.Message.Contains("Saved the game", StringComparison.OrdinalIgnoreCase)
+                    || e.Message.Contains("Saved the world", StringComparison.OrdinalIgnoreCase), // up to 1.12
+                SaveTimeout);
+            var canFlush = CanFlush(supervisor.MinecraftVersion);
+            await supervisor.SendCommandAsync(canFlush ? "save-all flush" : "save-all");
             if (!await saved)
                 _log.LogWarning(
                     "Backup {Name}: no save confirmation within {Seconds}s — zipping anyway",
                     job.Name, SaveTimeout.TotalSeconds);
+            // Without a flush the server confirms first and writes the last chunks after.
+            else if (!canFlush)
+                await Task.Delay(UnflushedSaveDelay);
 
             return await Task.Run(() => ExecuteBackup(job));
         }
@@ -208,6 +217,10 @@ public sealed partial class BackupService
     /// <summary>One the user renamed, e.g. "world_before-update.zip": can be restored, never deleted.</summary>
     private static bool IsRenamedArchiveOf(BackupJob job, string fileName)
         => !ArchiveSuffix().IsMatch(fileName) && fileName.StartsWith(job.Name + "_", StringComparison.Ordinal);
+
+    /// <summary>Paper 1.8 and 1.9 never come back from "save-all flush": the server freezes for good.</summary>
+    internal static bool CanFlush(string minecraftVersion)
+        => !Version.TryParse(minecraftVersion.Split('-', ' ')[0], out var version) || version >= new Version(1, 10);
 
     /// <summary>Deletes the oldest archives beyond the job's KeepLast.</summary>
     private void PruneArchives(BackupJob job)

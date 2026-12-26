@@ -65,6 +65,9 @@ public static class AutomationApi
         {
             // Restoring over a live world would fight the server for file handles
             // and be silently overwritten by the next autosave.
+            if (req.TargetDirectory?.Contains('\0') == true)
+                return Results.BadRequest(new { Message = "That folder name isn't valid." });
+
             if (!string.IsNullOrWhiteSpace(req.TargetDirectory)
                 && registry.RunningServerUsing(req.TargetDirectory) is { } running)
                 return Results.BadRequest(new
