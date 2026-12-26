@@ -319,7 +319,7 @@ public sealed partial class ServerSupervisor : IAsyncDisposable
 
     public async Task SendCommandAsync(string command, CancellationToken ct = default)
     {
-        var cmd = command.Trim();
+        var cmd = command?.Trim() ?? ""; // a request body can leave it out
         if (cmd.Length == 0) return;
 
         // A line break here would let one call write two lines to the child's
@@ -645,6 +645,8 @@ public sealed partial class ServerSupervisor : IAsyncDisposable
         {
             _startedAt = (_server as AttachedMinecraftServer)?.StartedAt ?? DateTimeOffset.UtcNow;
             _reachedRunning = true;
+            // It would have exited by now if it needed one; versions before 1.7.10 don't.
+            lock (_lock) _eulaRequired = false;
         }
 
         if (status is ServerStatus.Stopped or ServerStatus.Crashed)

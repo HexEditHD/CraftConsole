@@ -86,6 +86,52 @@ public class OverlappingStartStopTests : IDisposable
         await first;
     }
 
+    /// <summary>A start that lands as the server exits used to dispose the process being waited on.</summary>
+    [Fact]
+    public async Task A_stop_returns_promptly_even_when_a_start_follows_it_immediately()
+    {
+        Environment.SetEnvironmentVariable("CRAFTCONSOLE_FAKE_STOP_MS", null);
+        var (server, profile) = await RunningAsync("a");
+
+        for (var round = 0; round < 15; round++)
+        {
+            var stop = Task.Run(() => server.StopAsync());
+            while (server.Status is not (ServerStatus.Stopped or ServerStatus.Crashed)) await Task.Yield();
+            await server.StartAsync(profile);
+
+            await stop.WaitAsync(TimeSpan.FromSeconds(10));
+            await UntilAsync(server, ServerStatus.Running);
+        }
+    }
+
+    [Fact]
+    public async Task A_stop_as_the_server_becomes_ready_always_ends_stopped()
+    {
+        Environment.SetEnvironmentVariable("CRAFTCONSOLE_FAKE_STOP_MS", null);
+        Environment.SetEnvironmentVariable("CRAFTCONSOLE_FAKE_BOOT_MS", "0");
+        var profile = Profile("a");
+        var server = _registry.GetOrCreate(profile.Id);
+
+        for (var round = 0; round < 15; round++)
+        {
+            await server.StartAsync(profile);
+            while (server.ConsoleSnapshot().Count(e => e.Message.StartsWith("Preparing start")) <= round) await Task.Yield();
+            await server.StopAsync();
+
+            Assert.Equal(ServerStatus.Stopped, server.Status);
+        }
+    }
+
+    [Fact]
+    public async Task A_command_missing_from_the_request_is_ignored()
+    {
+        var (server, _) = await RunningAsync("a");
+
+        await server.SendCommandAsync(null!);
+
+        Assert.Equal(ServerStatus.Running, server.Status);
+    }
+
     [Fact]
     public async Task A_restart_under_way_does_not_start_a_server_after_shutdown()
     {
