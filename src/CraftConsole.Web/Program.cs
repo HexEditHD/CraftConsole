@@ -267,9 +267,12 @@ if (app.Environment.IsDevelopment())
 // valid to call even after the provider starts disposing; only resolving a
 // *new* service from it does not.
 var serverRegistry = app.Services.GetRequiredService<ServerRegistry>();
+var eventBroker = app.Services.GetRequiredService<EventBroker>();
 app.Lifetime.ApplicationStopping.Register(() =>
 {
     serverRegistry.DisposeAllAsync().GetAwaiter().GetResult();
+    // Last, so an open tab still sees its servers stop.
+    eventBroker.Close();
 });
 
 // Open the panel in the default browser. Skipped for dev runs, for --no-browser,
