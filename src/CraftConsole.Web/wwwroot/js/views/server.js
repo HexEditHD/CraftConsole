@@ -2,7 +2,7 @@
 import { h, icon, toast, confirmDialog, modal } from '../ui.js';
 import { api } from '../api.js';
 import { on } from '../bus.js';
-import { state, hydrateServerList } from '../store.js';
+import { state, hydrateServerList, switchServer } from '../store.js';
 import { joinPath } from '../platform.js';
 import { openPathPicker, withBrowse } from '../components/path-picker.js';
 import { changeServerPort } from '../components/port-editor.js';
@@ -25,6 +25,12 @@ export default {
     let javaReq = null; // {minMajor, maxMajor, recommendedMajor}, null = unknown
     let javaReqSeq = 0;
     let showAllJava = false;
+
+    // ── Running servers card — hidden unless there is something to offer ──
+    const runningList = h('div', { class: 'grid' });
+    const runningCard = h('div', { class: 'card', style: { display: 'none' } },
+      h('div', { class: 'card-title' }, 'Already running on this machine'),
+      runningList);
 
     // ── Profiles card ────────────────────────────────────────────────────
     const profileList = h('div', { class: 'grid' });
@@ -135,8 +141,50 @@ export default {
       javaLinuxHint);
 
     el.append(h('div', { class: 'setup-split' },
-      profilesCard,
+      h('div', { class: 'grid' }, runningCard, profilesCard),
       h('div', { class: 'grid' }, downloadCard, javaCard)));
+
+    // ── Running servers ──────────────────────────────────────────────────
+    async function loadRunning() {
+      let found = [];
+      try { found = (await api.get('/api/running-servers')).servers ?? []; }
+      catch { /* the rest of the screen works without it */ }
+      runningList.replaceChildren(...found.map(runningCardFor));
+      runningCard.style.display = found.length ? '' : 'none';
+    }
+
+    function runningCardFor(s) {
+      const action = s.profileId ? 'Connect' : 'Create profile';
+      const btn = h('button', { class: 'btn sm primary', onclick: () => adopt(s, btn) },
+        icon(s.profileId ? 'play' : 'plus'), action);
+      return h('div', { class: 'card profile-card', style: { padding: '13px 16px' } },
+        h('div', { class: 'info' },
+          h('div', { class: 'name' },
+            s.profileName ?? s.name,
+            h('span', { class: 'tag' }, s.type),
+            s.minecraftVersion ? h('span', { class: 'tag' }, s.minecraftVersion) : null),
+          h('div', { class: 'meta', title: s.workingDirectory ?? '' },
+            [s.workingDirectory, s.workingDirectory ? `port ${s.port}` : null, `process ${s.pid}`].filter(Boolean).join(' · ')),
+          s.problem ? h('div', { class: 'switch-desc' }, s.problem) : null,
+          s.extraArguments.length
+            ? h('div', { class: 'switch-desc' },
+                `Started with ${s.extraArguments.join(' ')}, which a profile can’t store — it won’t apply when the panel next starts this server.`)
+            : null),
+        s.problem ? null : h('div', { class: 'actions' }, btn));
+    }
+
+    async function adopt(s, btn) {
+      btn.disabled = true;
+      try {
+        const profile = await api.post(`/api/running-servers/${s.pid}/adopt`);
+        toast(s.profileId ? `Connected to “${profile.name}”` : `Profile “${profile.name}” created and connected`);
+        await switchServer(profile.id);
+        location.hash = '#/console';
+      } catch (err) {
+        toast(err.message, 'err');
+        loadRunning();
+      }
+    }
 
     // ── Profiles ─────────────────────────────────────────────────────────
     async function loadProfiles() {
@@ -221,6 +269,7 @@ export default {
                 if (!await confirmDialog('Delete profile', `Delete profile “${p.name}”? Server files on disk are not touched.`, { danger: true, okLabel: 'Delete' })) return;
                 await api.del(`/api/profiles/${p.id}`);
                 loadProfiles();
+                loadRunning();
               },
             }, icon('trash')))));
       }
@@ -650,6 +699,7 @@ export default {
     const offServers = on('store:servers', buildProfileList);
 
     loadProfiles();
+    loadRunning();
     loadTypes();
     detectJava();
     loadJavaVersions();

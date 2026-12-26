@@ -91,7 +91,9 @@ builder.Services.AddSingleton<EventBroker>();
 // ServerSupervisor is no longer registered directly — one exists per server,
 // owned by this registry. See ServerRegistry's and ServerSupervisor's own
 // doc comments for why.
+builder.Services.AddSingleton<CraftConsole.Core.Servers.RunningServerDetector>(_ => new());
 builder.Services.AddSingleton<ServerRegistry>();
+builder.Services.AddSingleton<RunningServersService>();
 builder.Services.AddSingleton<ProfilesService>();
 builder.Services.AddSingleton<BackupService>();
 builder.Services.AddSingleton<SetupService>();
@@ -100,6 +102,8 @@ builder.Services.AddSingleton<MetricsSampler>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<MetricsSampler>());
 builder.Services.AddSingleton<SchedulerService>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<SchedulerService>());
+// After the scheduler, so it sees servers this reconnects to.
+builder.Services.AddHostedService(sp => sp.GetRequiredService<RunningServersService>());
 
 builder.Services.ConfigureHttpJsonOptions(o =>
 {
@@ -242,6 +246,7 @@ app.MapPlayersApi();
 app.MapWorkspaceApi();
 app.MapAutomationApi();
 app.MapSetupApi();
+app.MapRunningServersApi();
 app.MapModrinthApi();
 app.MapCurseForgeApi();
 app.MapSystemApi();

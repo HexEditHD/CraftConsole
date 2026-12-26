@@ -60,7 +60,9 @@ function unsupportedReason(value, kind) {
   if (kind === 'trigger' && value === 'ServerReady' && !caps.hasConsoleStream)
     return 'Needs a console stream — not available over RCON.';
   if (kind === 'action' && value === 'RestartServer' && !caps.canRestart)
-    return 'This server is connected over RCON and can’t be restarted from here.';
+    return state.status?.attached
+      ? 'The panel didn’t start this server and can’t restart it.'
+      : 'This server is connected over RCON and can’t be restarted from here.';
   return null;
 }
 
