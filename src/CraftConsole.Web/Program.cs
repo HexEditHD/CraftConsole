@@ -52,7 +52,11 @@ builder.Logging.AddSerilog(serilog, dispose: true);
 var settingsHolder = new SettingsHolder(appDataPath);
 builder.Services.AddSingleton(settingsHolder);
 builder.Services.AddSingleton<AuthService>();
-builder.Services.AddSingleton(new HttpClient());
+builder.Services.AddSingleton(new HttpClient(new SocketsHttpHandler
+{
+    // The default is no limit, which left pages waiting a minute or more with no network.
+    ConnectTimeout = TimeSpan.FromSeconds(10),
+}));
 builder.Services.AddSingleton<DownloadService>();
 builder.Services.AddSingleton<ServerDownloadService>();
 builder.Services.AddSingleton<JavaDownloadService>();

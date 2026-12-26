@@ -110,7 +110,7 @@ public class ServerDownloadService
             .EnumerateArray()
             .Where(v => v.GetProperty("type").GetString() == "release")
             .Select(v => v.GetProperty("id").GetString()!)
-            .TakeWhile(id => id != "1.2.4") // Mojang offers no server download from here back
+            .TakeWhile(id => id != "1.6.4") // logs in a format the panel can't follow from here back
             .ToList();
     }
 

@@ -222,11 +222,11 @@ public class ServerDownloadServiceTests
     }
 
     [Fact]
-    public async Task Vanilla_stops_where_Mojang_stops_offering_a_server()
+    public async Task Vanilla_stops_at_the_oldest_version_the_panel_can_follow()
     {
-        var body = """{"versions":[{"id":"1.2.5","type":"release"},{"id":"1.2.4","type":"release"},{"id":"1.0","type":"release"}]}""";
+        var body = """{"versions":[{"id":"1.7.2","type":"release"},{"id":"1.6.4","type":"release"},{"id":"1.0","type":"release"}]}""";
 
-        Assert.Equal(["1.2.5"], await NewService(body).FetchVersionsAsync(ServerType.Vanilla));
+        Assert.Equal(["1.7.2"], await NewService(body).FetchVersionsAsync(ServerType.Vanilla));
     }
 
     [Fact]
