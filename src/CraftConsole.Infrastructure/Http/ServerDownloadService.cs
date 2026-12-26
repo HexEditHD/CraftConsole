@@ -34,7 +34,7 @@ public class ServerDownloadService
     }
 
     /// <summary>
-    /// Returns up to 25 available version strings, newest first.
+    /// Returns the available version strings, newest first.
     /// Returns an empty list for types without an automated API.
     /// </summary>
     public Task<List<string>> FetchVersionsAsync(
@@ -95,7 +95,6 @@ public class ServerDownloadService
             .GetProperty("versions")
             .EnumerateObject()
             .SelectMany(line => line.Value.EnumerateArray().Select(v => v.GetString()!))
-            .Take(25)
             .ToList();
     }
 
@@ -111,7 +110,7 @@ public class ServerDownloadService
             .EnumerateArray()
             .Where(v => v.GetProperty("type").GetString() == "release")
             .Select(v => v.GetProperty("id").GetString()!)
-            .Take(25)
+            .TakeWhile(id => id != "1.6.4") // logs in a format the panel can't follow from here back
             .ToList();
     }
 
@@ -126,7 +125,6 @@ public class ServerDownloadService
             .EnumerateArray()
             .Select(v => v.GetString()!)
             .Reverse()
-            .Take(25)
             .ToList();
     }
 
@@ -138,7 +136,6 @@ public class ServerDownloadService
             .EnumerateArray()
             .Where(v => v.GetProperty("stable").GetBoolean())
             .Select(v => v.GetProperty("version").GetString()!)
-            .Take(25)
             .ToList();
     }
 
@@ -154,10 +151,29 @@ public class ServerDownloadService
         // Maven metadata lists <version> entries in publish order, not sorted — this repo mixes
         // several concurrently-maintained release lines (e.g. "21.1.248", "26.1.2.94",
         // "26.2.0.45-beta"), so the tail of the document is newest, not the numeric max.
+        // Grouped by line for that reason: the newest few of each, newest line first, so a run of
+        // releases on one line can't hide the others and "latest" is never a backport.
         return [.. doc.Descendants("version")
-            .Select(e => e.Value)
+            .Select(e => (Version: e.Value, Line: NeoForgeLine(e.Value)))
+            .Where(v => v.Line is not null)
             .Reverse()
-            .Take(25)];
+            .GroupBy(v => v.Line!)
+            .OrderByDescending(line => line.Key)
+            .SelectMany(line => line.Take(NeoForgeBuildsPerLine))
+            .Select(v => v.Version)];
+    }
+
+    private const int NeoForgeBuildsPerLine = 5;
+
+    /// <summary>
+    /// The Minecraft version a build is for, as NeoForge numbers it: 21.1.248 → 21.1,
+    /// 26.2.0.45-beta → 26.2.0. Null for one-offs such as "0.25w14craftmine.3-beta".
+    /// </summary>
+    private static Version? NeoForgeLine(string version)
+    {
+        var number = version.Split('-', '+')[0];
+        return number.LastIndexOf('.') is > 0 and var build && Version.TryParse(number[..build], out var line)
+            ? line : null;
     }
 
     // ── Resolution ──────────────────────────────────────────────────────
@@ -166,8 +182,9 @@ public class ServerDownloadService
     {
         if (string.IsNullOrEmpty(version))
         {
+            // The list also has pre-releases, which can be ahead of the newest release.
             var versions = await FetchPaperVersionsAsync(ct);
-            version = versions[0];
+            version = versions.FirstOrDefault(v => !v.Contains('-')) ?? versions[0];
         }
 
         using var d = await GetJsonAsync(
