@@ -23,6 +23,7 @@ public sealed class ServerRegistry
 
     private readonly object _lock = new();
     private readonly Dictionary<Guid, ServerSupervisor> _supervisors = [];
+    private bool _closing;
 
     /// <summary>
     /// Raised whenever a new supervisor is created — lets SchedulerService (and
@@ -52,6 +53,9 @@ public sealed class ServerRegistry
 
             var supervisor = new ServerSupervisor(
                 serverId, _broker, _settings, _http, _loggerFactory.CreateLogger<ServerSupervisor>(), _secrets, FindRunning);
+            // Requests are still served while the panel shuts down, and a server started now
+            // would be missed by DisposeAllAsync.
+            if (_closing) supervisor.Close();
             _supervisors[serverId] = supervisor;
             SupervisorCreated?.Invoke(supervisor);
             return supervisor;
@@ -64,7 +68,14 @@ public sealed class ServerRegistry
     /// <summary>The server already running in a profile's folder, or null.</summary>
     private RunningServer? FindRunning(ServerProfile profile)
     {
-        if (_detector is null || FolderOf(profile) is not { } folder) return null;
+        if (FolderOf(profile) is not { } folder) return null;
+
+        // The detector can miss one: it has no working directory to go by on Windows.
+        if (All().FirstOrDefault(s => s.ServerId != profile.Id && s.IsLiveIn(folder)) is { } other)
+            throw new InvalidOperationException(
+                $"The server in this folder is already running under the profile \"{other.ActiveProfile?.Name}\".");
+
+        if (_detector is null) return null;
         if (_detector.FindIn(folder) is not { Problem: null } running) return null;
 
         if (OwnerOf(running.Process.Pid) is { } owner)
@@ -118,7 +129,12 @@ public sealed class ServerRegistry
     public async Task DisposeAllAsync()
     {
         List<ServerSupervisor> all;
-        lock (_lock) all = [.. _supervisors.Values];
+        lock (_lock)
+        {
+            _closing = true;
+            all = [.. _supervisors.Values];
+        }
+        foreach (var supervisor in all) supervisor.Close();
 
         // Task.Run so one server that is slow to take the command can't delay the others.
         await Task.WhenAll(all.Select(supervisor => Task.Run(async () =>
