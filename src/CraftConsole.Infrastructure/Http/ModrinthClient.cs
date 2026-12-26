@@ -4,7 +4,7 @@ namespace CraftConsole.Infrastructure.Http;
 
 public record ModrinthSearchHit(
     string ProjectId, string Slug, string Title, string Description, string Author,
-    string? IconUrl, long Downloads, string ProjectType);
+    string? IconUrl, long Downloads, string ProjectType, bool ClientOnly);
 
 public record ModrinthSearchResult(List<ModrinthSearchHit> Hits, int TotalHits);
 
@@ -85,7 +85,8 @@ public class ModrinthClient
             h.GetProperty("author").GetString() ?? "",
             h.TryGetProperty("icon_url", out var icon) && icon.ValueKind == JsonValueKind.String ? icon.GetString() : null,
             h.TryGetProperty("downloads", out var dl) ? dl.GetInt64() : 0,
-            h.GetProperty("project_type").GetString() ?? ""))
+            h.GetProperty("project_type").GetString() ?? "",
+            h.TryGetProperty("server_side", out var side) && side.ValueKind == JsonValueKind.String && side.GetString() == "unsupported"))
             .ToList();
 
         return new ModrinthSearchResult(hits, root.GetProperty("total_hits").GetInt32());

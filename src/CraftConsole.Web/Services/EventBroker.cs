@@ -15,6 +15,7 @@ public sealed class EventBroker
 
     private readonly object _lock = new();
     private readonly List<Channel<SsePayload>> _subscribers = [];
+    private bool _closed;
 
     public (ChannelReader<SsePayload> Reader, IDisposable Subscription) Subscribe()
     {
@@ -24,8 +25,26 @@ public sealed class EventBroker
             SingleReader = true,
         });
 
-        lock (_lock) _subscribers.Add(channel);
+        lock (_lock)
+        {
+            if (_closed) channel.Writer.TryComplete();
+            else _subscribers.Add(channel);
+        }
         return (channel.Reader, new Subscription(this, channel));
+    }
+
+    /// <summary>
+    /// Ends every stream once it has delivered what is already queued, and any opened later.
+    /// An open stream is a request that never finishes by itself, so without this each
+    /// browser tab holds up the panel's shutdown for the host's full 30-second limit.
+    /// </summary>
+    public void Close()
+    {
+        lock (_lock)
+        {
+            _closed = true;
+            foreach (var channel in _subscribers) channel.Writer.TryComplete();
+        }
     }
 
     /// <summary>Genuinely global event — settings changed, the server list itself changed.</summary>

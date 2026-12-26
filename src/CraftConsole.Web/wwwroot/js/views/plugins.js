@@ -59,7 +59,7 @@ const PROVIDERS = {
     available: () => true,
     unavailableReason: '',
     search: query => api.get(`/api/modrinth/search?query=${encodeURIComponent(query)}&limit=24`),
-    normalizeHit: h => ({ key: h.projectId, title: h.title, author: h.author, downloads: h.downloads, iconUrl: h.iconUrl, description: h.description }),
+    normalizeHit: h => ({ key: h.projectId, title: h.title, author: h.author, downloads: h.downloads, iconUrl: h.iconUrl, description: h.description, clientOnly: h.clientOnly }),
     // Already loader/game-version filtered and newest-first — listOptions just
     // reshapes each version into what pickVersion needs to render an option
     // and what installTarget needs to install it.
@@ -82,11 +82,14 @@ const PROVIDERS = {
     available: () => !!state.settings?.hasCurseForgeApiKey,
     unavailableReason: 'Add a CurseForge API key in Settings → Integrations & about to browse CurseForge.',
     search: query => api.get(`/api/curseforge/search?query=${encodeURIComponent(query)}&limit=24`),
-    normalizeHit: h => ({ key: h.modId, title: h.name, author: h.author, downloads: h.downloads, iconUrl: h.iconUrl, description: h.summary }),
+    normalizeHit: h => ({ key: h.modId, title: h.name, author: h.author, downloads: h.downloads, iconUrl: h.iconUrl, description: h.summary, clientOnly: h.clientOnly }),
     listOptions: async key => {
-      const files = await api.get(`/api/curseforge/files?modId=${encodeURIComponent(key)}`);
+      const { files, versionMatched } = await api.get(`/api/curseforge/files?modId=${encodeURIComponent(key)}`);
       return files.map(f => ({
         label: f.displayName || f.fileName, channel: f.releaseType, published: f.fileDate,
+        // Set only when nothing is tagged for this server, so the user has to judge.
+        madeFor: versionMatched ? null : minecraftVersions(f.gameVersions),
+        clientOnly: isClientOnly(f.gameVersions),
         target: { modId: key, fileId: f.id },
       }));
     },
@@ -101,31 +104,54 @@ const PROVIDERS = {
 const depName = d => d.projectTitle ?? d.modName;
 const installName = i => i.projectTitle ?? i.modName;
 
+/** True or false when the file says which side it is for, undefined when it doesn't. */
+function isClientOnly(tags) {
+  if (tags?.includes('Server')) return false;
+  return tags?.includes('Client') ? true : undefined;
+}
+
+/** CurseForge mixes loader names and "Client"/"Server" into gameVersions; keep the versions, newest first. */
+function minecraftVersions(tags) {
+  const versions = (tags ?? []).filter(t => /^\d/.test(t))
+    .sort((a, b) => b.localeCompare(a, undefined, { numeric: true }));
+  if (!versions.length) return 'unknown version';
+  return versions.slice(0, 3).join(', ') + (versions.length > 3 ? ` +${versions.length - 3} more` : '');
+}
+
 // ── Version picker ───────────────────────────────────────────────────────
 // Module scope, not renderBrowseTab-local: the Installed tab's Update action
 // (Check-for-updates) reuses installTarget too, and neither this nor
 // pickVersion closes over anything from that view.
 function optionLabel(o) {
   const channel = o.channel ? `${o.channel}, ` : '';
-  return `${o.label}  —  ${channel}${timeAgo(o.published)}`;
+  const madeFor = o.madeFor ? `  —  for ${o.madeFor}` : '';
+  return `${o.label}  —  ${channel}${timeAgo(o.published)}${madeFor}`;
 }
 
 /** Resolves to the chosen {versionId} / {modId, fileId} target, or null if cancelled. */
-async function pickVersion(provider, key, title) {
+async function pickVersion(provider, { key, title, clientOnly }) {
   let options;
   try { options = await provider.listOptions(key); }
   catch (err) { toast(err.message, 'err'); return null; }
   if (!options.length) { toast(`No file of "${title}" is compatible with this server.`, 'err'); return null; }
 
   const running = ['Running', 'Starting'].includes(state.status?.status ?? 'Stopped');
+  const unmatched = options.some(o => o.madeFor);
 
   return new Promise(resolve => {
     const select = h('select', { class: 'select' },
       options.map((o, i) => h('option', { value: String(i) }, optionLabel(o))));
     const channelTag = h('span', { class: 'tag warn', style: { display: 'none' } });
 
-    const syncChannelTag = () => {
-      const channel = options[Number(select.value)].channel;
+    const clientBanner = h('div', { class: 'banner warn inline', style: { margin: '0 0 14px' } },
+      icon('alert'),
+      h('span', {},
+        'Its author marks this as client-only: it belongs in the player\'s game, does nothing on a server, and may stop it from starting.'));
+
+    const syncToChoice = () => {
+      const option = options[Number(select.value)];
+      clientBanner.style.display = (option.clientOnly ?? clientOnly) ? '' : 'none';
+      const channel = option.channel;
       if (channel && channel !== 'release') {
         channelTag.textContent = channel;
         channelTag.style.display = '';
@@ -133,8 +159,8 @@ async function pickVersion(provider, key, title) {
         channelTag.style.display = 'none';
       }
     };
-    select.addEventListener('change', syncChannelTag);
-    syncChannelTag();
+    select.addEventListener('change', syncToChoice);
+    syncToChoice();
 
     let picked = null;
     modal({
@@ -146,11 +172,20 @@ async function pickVersion(provider, key, title) {
               h('span', {},
                 'The server is running. The new file loads on the next restart, and on Windows the old one may be locked until then.'))
           : null,
+        clientBanner,
+        unmatched
+          ? h('div', { class: 'banner warn inline', style: { margin: '0 0 14px' } },
+              icon('alert'),
+              h('span', {},
+                "No file is marked for this server's Minecraft version, so files for other versions are listed. They may not work — check the project's page first."))
+          : null,
         h('div', { class: 'field' },
           h('label', {}, 'Version'),
           h('div', { style: { display: 'flex', gap: '6px', alignItems: 'center' } }, select, channelTag),
           h('span', { class: 'hint' },
-            "Newest first. Only versions matching this server's loader and Minecraft version are listed."))),
+            unmatched
+              ? 'Newest first, with the Minecraft versions each file is marked for.'
+              : "Newest first. Only versions matching this server's loader and Minecraft version are listed."))),
       onClose: () => resolve(picked),
       actions: [
         { label: 'Cancel', kind: 'ghost' },
@@ -463,7 +498,8 @@ function renderBrowseTab(container) {
           ? h('img', { class: 'modrinth-card-icon', src: hit.iconUrl, alt: '' })
           : h('div', { class: 'modrinth-card-icon placeholder' }, icon('puzzle')),
         h('div', { style: { flex: '1', minWidth: '0' } },
-          h('div', { style: { fontWeight: 600 } }, hit.title),
+          h('div', { style: { fontWeight: 600 } }, hit.title,
+            hit.clientOnly ? h('span', { class: 'tag warn', style: { marginLeft: '6px' }, title: 'Meant for the player\'s game, not the server' }, 'Client only') : null),
           h('div', { class: 'dimmer small' }, `${hit.author} · ${hit.downloads.toLocaleString()} downloads`),
           h('div', { class: 'dim small', style: { marginTop: '4px' } }, hit.description))),
       h('div', { style: { marginTop: '10px', display: 'flex', justifyContent: 'flex-end' } }, installBtn));
@@ -472,7 +508,7 @@ function renderBrowseTab(container) {
   async function install(provider, hit, btn) {
     btn.disabled = true;
     try {
-      const target = await pickVersion(provider, hit.key, hit.title);
+      const target = await pickVersion(provider, hit);
       if (!target) return;
       await installTarget(provider, target, hit.title);
     } catch (err) { toast(err.message, 'err'); }

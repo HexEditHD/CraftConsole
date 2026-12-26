@@ -8,10 +8,14 @@ namespace CraftConsole.Core.Servers;
 
 public sealed class ServerProcessManager : IMinecraftServer
 {
-    /// <summary>How long a graceful "stop" is given before the process is terminated.</summary>
-    public static readonly TimeSpan DefaultStopTimeout = TimeSpan.FromSeconds(45);
+    /// <summary>
+    /// How long a graceful "stop" is given before the process is terminated. Terminating it
+    /// mid-save loses data, so this is generous, but with the grace period below it has to
+    /// stay under the service's TimeoutStopSec (120).
+    /// </summary>
+    public static readonly TimeSpan DefaultStopTimeout = TimeSpan.FromSeconds(90);
 
-    private static readonly TimeSpan KillGracePeriod = TimeSpan.FromSeconds(10);
+    public static readonly TimeSpan KillGracePeriod = TimeSpan.FromSeconds(10);
 
     private readonly Subject<ConsoleEntry> _consoleSubject = new();
     private readonly Subject<ServerStatus> _statusSubject = new();

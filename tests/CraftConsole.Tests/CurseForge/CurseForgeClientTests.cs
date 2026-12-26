@@ -77,6 +77,8 @@ public class CurseForgeClientTests
         Assert.Equal("5", QueryParam(uri, "classId"));
         Assert.Equal("luckperms", QueryParam(uri, "searchFilter"));
         Assert.Equal("10", QueryParam(uri, "index"));
+        Assert.Equal("2", QueryParam(uri, "sortField")); // popularity
+        Assert.Equal("desc", QueryParam(uri, "sortOrder"));
         Assert.Equal("20", QueryParam(uri, "pageSize"));
     }
 
@@ -91,7 +93,7 @@ public class CurseForgeClientTests
 
         var withParams = handler.Requests[0].RequestUri!;
         Assert.Equal("4", QueryParam(withParams, "modLoaderType"));
-        Assert.Equal("1.21.4", QueryParam(withParams, "gameVersion"));
+        Assert.Equal("""["1.21.4","1.21"]""", QueryParam(withParams, "gameVersions")); // CurseForge matches exactly
 
         var withoutParams = handler.Requests[1].RequestUri!.Query;
         Assert.DoesNotContain("modLoaderType", withoutParams);
@@ -108,6 +110,18 @@ public class CurseForgeClientTests
 
         Assert.Equal("my-secret-key", Assert.Single(handler.Requests[0].Headers.GetValues("x-api-key")));
         Assert.NotEmpty(handler.Requests[0].Headers.UserAgent);
+    }
+
+    [Theory]
+    [InlineData("""["1.21.1","Client"]""", """["1.20"]""", true)]            // an untagged old file says nothing
+    [InlineData("""["1.21.1","Client"]""", """["1.21.1","Client","Server"]""", false)]
+    [InlineData("""["1.20"]""", """["1.19"]""", false)]
+    public async Task Search_marks_a_mod_client_only_when_every_tagged_file_is(string first, string second, bool expected)
+    {
+        var client = NewClient(out var handler);
+        handler.Json($$"""{"data":[{"id":1,"name":"M","latestFiles":[{"gameVersions":{{first}} },{"gameVersions":{{second}} }]}],"pagination":{"totalCount":1} }""");
+
+        Assert.Equal(expected, Assert.Single((await client.SearchAsync("key", "q", 6, 4, "1.21.1", 0, 20)).Hits).ClientOnly);
     }
 
     [Fact]
@@ -141,7 +155,7 @@ public class CurseForgeClientTests
     }
 
     [Fact]
-    public async Task Search_throws_a_clear_error_when_the_api_key_is_rejected()
+    public async Task Search_says_the_request_was_refused_rather_than_blaming_the_key_on_a_403()
     {
         var client = NewClient(out var handler);
         handler.Status(HttpStatusCode.Forbidden);
@@ -149,6 +163,7 @@ public class CurseForgeClientTests
         var ex = await Assert.ThrowsAsync<InvalidOperationException>(
             () => client.SearchAsync("bad-key", "q", 6, null, null, 0, 20));
 
+        Assert.Contains("refused this request", ex.Message);
         Assert.Contains("API key", ex.Message);
     }
 
