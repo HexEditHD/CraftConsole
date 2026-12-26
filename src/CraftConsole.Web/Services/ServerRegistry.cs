@@ -96,6 +96,22 @@ public sealed class ServerRegistry
         lock (_lock) return _supervisors.GetValueOrDefault(serverId);
     }
 
+    /// <summary>
+    /// The name of a server that is up and running from this folder, a folder inside it or one
+    /// around it. Includes servers the panel isn't connected to, where the system can show them.
+    /// </summary>
+    public string? RunningServerUsing(string folder)
+    {
+        var own = All().FirstOrDefault(s =>
+            s.Status is not (ServerStatus.Stopped or ServerStatus.Crashed)
+            && s.ActiveProfile is { Mode: ConnectionMode.Managed } profile
+            && FolderOf(profile) is { } dir && RunningServerDetector.Overlap(dir, folder));
+
+        return own?.ActiveProfile?.Name
+            ?? _detector?.FindAll()
+                .FirstOrDefault(s => s.WorkingDirectory is { } dir && RunningServerDetector.Overlap(dir, folder))?.Name;
+    }
+
     /// <summary>Every server with live state — i.e. every one ever started, running or not.</summary>
     public List<ServerSupervisor> All()
     {

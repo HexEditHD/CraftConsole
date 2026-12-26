@@ -57,6 +57,12 @@ public sealed partial class ServerSupervisor : IAsyncDisposable
     private IDisposable? _statusSub;
 
     private string _serverVersion = "";
+
+    /// <summary>What the running server logged, or else what its profile says.</summary>
+    internal string MinecraftVersion
+    {
+        get { lock (_lock) return _serverVersion.Length > 0 ? _serverVersion : ActiveProfile?.MinecraftVersion ?? ""; }
+    }
     private int _maxPlayers = 20;
     private DateTimeOffset? _startedAt;
     private bool _eulaRequired;

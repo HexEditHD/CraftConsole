@@ -19,12 +19,12 @@ public static class AutomationApi
             Results.Json(new { Jobs = await backups.SnapshotAsync() }, Json.Options)).RequireRole(Role.Operator);
 
         app.MapPost("/api/backups", async (BackupJob job, BackupService backups) =>
-            AutomationValidator.ValidateBackupJob(job) is { } error
+            AutomationValidator.ValidateBackupJob(job, await backups.SnapshotAsync()) is { } error
                 ? Results.BadRequest(new { Message = error })
                 : Results.Json(await backups.AddAsync(job), Json.Options)).RequireRole(Role.Admin);
 
         app.MapPut("/api/backups/{id:guid}", async (Guid id, BackupJob job, BackupService backups) =>
-            AutomationValidator.ValidateBackupJob(job) is { } error
+            AutomationValidator.ValidateBackupJob(job, (await backups.SnapshotAsync()).Where(j => j.Id != id)) is { } error
                 ? Results.BadRequest(new { Message = error })
                 : await backups.UpdateAsync(id, job) ? Results.NoContent() : Results.NotFound())
             .RequireRole(Role.Admin);
@@ -58,24 +58,32 @@ public static class AutomationApi
         // Admin-only: TargetDirectory is client-supplied and only Path.GetFullPath'd,
         // so this endpoint is effectively an arbitrary host write for whoever can call it.
         //
-        // A backup job's source/destination paths are plain directories, not tied
-        // to any one server profile (see BackupJob), so there is no server id to
-        // scope this to — the guard below checks whichever server is currently
-        // active, same as pre-multi-server behaviour. It is an imperfect proxy in
-        // a world with several servers running at once (restoring could still
-        // collide with a *different* running server's files), but making this
-        // properly server-aware is a bigger change than this endpoint's current
-        // contract, and out of scope here.
+        // The check is on the folder being written to, not on the server being viewed: with
+        // several servers, either one can be running while the other is selected.
         app.MapPost("/api/backups/{id:guid}/restore",
             async (Guid id, RestoreRequest req, BackupService backups, ProfilesService profiles, ServerRegistry registry) =>
         {
             // Restoring over a live world would fight the server for file handles
             // and be silently overwritten by the next autosave.
-            var active = await ServerScope.ResolveActiveAsync(profiles, registry);
-            if (active is not null && active.Status is not (ServerStatus.Stopped or ServerStatus.Crashed))
+            if (req.TargetDirectory?.Contains('\0') == true)
+                return Results.BadRequest(new { Message = "That folder name isn't valid." });
+
+            if (!string.IsNullOrWhiteSpace(req.TargetDirectory)
+                && registry.RunningServerUsing(req.TargetDirectory) is { } running)
                 return Results.BadRequest(new
                 {
-                    Message = "Stop the server before restoring a backup — restoring over a running world would corrupt it."
+                    Message = $"Stop \"{running}\" before restoring here — restoring over a running world would corrupt it."
+                });
+
+            // An RCON server's folder isn't known, so go by the server the job belongs to.
+            var job = (await backups.SnapshotAsync()).FirstOrDefault(j => j.Id == id);
+            var owner = job?.ServerId is { } serverId
+                ? registry.TryGet(serverId)
+                : await ServerScope.ResolveActiveAsync(profiles, registry);
+            if (owner is { ActiveProfile.Mode: ConnectionMode.Rcon, Status: not (ServerStatus.Stopped or ServerStatus.Crashed) })
+                return Results.BadRequest(new
+                {
+                    Message = $"Stop or disconnect \"{owner.ActiveProfile.Name}\" before restoring a backup — restoring over a running world would corrupt it."
                 });
 
             try
