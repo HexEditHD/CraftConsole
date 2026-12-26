@@ -25,6 +25,9 @@ public sealed class ServerRegistry
     private readonly Dictionary<Guid, ServerSupervisor> _supervisors = [];
     private bool _closing;
 
+    /// <summary>Which server folders are being started from, backed up or restored into.</summary>
+    public FolderReservations Folders { get; } = new();
+
     /// <summary>
     /// Raised whenever a new supervisor is created — lets SchedulerService (and
     /// anything else that needs to observe every server's GameEvent) subscribe
@@ -52,7 +55,7 @@ public sealed class ServerRegistry
             if (_supervisors.TryGetValue(serverId, out var existing)) return existing;
 
             var supervisor = new ServerSupervisor(
-                serverId, _broker, _settings, _http, _loggerFactory.CreateLogger<ServerSupervisor>(), _secrets, FindRunning);
+                serverId, _broker, _settings, _http, _loggerFactory.CreateLogger<ServerSupervisor>(), _secrets, FindRunning, Folders);
             // Requests are still served while the panel shuts down, and a server started now
             // would be missed by DisposeAllAsync.
             if (_closing) supervisor.Close();
