@@ -11,4 +11,8 @@
     <PackageReference Include="System.Reactive" Version="6.1.0" />
   </ItemGroup>
 
+  <ItemGroup>
+    <InternalsVisibleTo Include="CraftConsole.Tests" />
+  </ItemGroup>
+
 </Project>

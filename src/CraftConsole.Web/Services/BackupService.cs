@@ -155,6 +155,13 @@ public sealed class BackupService
         if (supervisor is null || supervisor.Status != ServerStatus.Running)
             return await Task.Run(() => ExecuteBackup(job));
 
+        if (!supervisor.Capabilities.CanSendCommands)
+        {
+            _log.LogWarning(
+                "Backup {Name}: the server can't be told to pause saving, so files may be copied mid-write", job.Name);
+            return await Task.Run(() => ExecuteBackup(job));
+        }
+
         var paused = false;
         try
         {

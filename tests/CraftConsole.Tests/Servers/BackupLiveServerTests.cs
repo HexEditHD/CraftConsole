@@ -13,7 +13,7 @@ namespace CraftConsole.Tests.Servers;
 /// real fake-server process, so it shares FakeServerCollection.
 /// </summary>
 [Collection(nameof(FakeServerCollection))]
-public class BackupLiveServerTests : IAsyncDisposable
+public class BackupLiveServerTests : IAsyncLifetime
 {
     private readonly string _root = Path.Combine(Path.GetTempPath(), "cc-backup-live-" + Guid.NewGuid());
     private readonly ServerRegistry _registry;
@@ -99,7 +99,10 @@ public class BackupLiveServerTests : IAsyncDisposable
         throw new TimeoutException("Condition not met in time.");
     }
 
-    public async ValueTask DisposeAsync()
+    public Task InitializeAsync() => Task.CompletedTask;
+
+    // xUnit 2 never calls IAsyncDisposable on a test class, which would leave the servers running.
+    public async Task DisposeAsync()
     {
         await _registry.DisposeAllAsync();
         try { Directory.Delete(_root, recursive: true); } catch { /* child may linger */ }
