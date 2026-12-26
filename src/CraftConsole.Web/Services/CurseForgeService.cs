@@ -1,3 +1,4 @@
+using System.Net;
 using CraftConsole.Core.Models;
 using CraftConsole.Infrastructure.Config;
 using CraftConsole.Infrastructure.Http;
@@ -6,7 +7,7 @@ namespace CraftConsole.Web.Services;
 
 public record CurseForgeRequiredDependency(int ModId, string ModName);
 
-/// <summary>VersionMatched is false when nothing is tagged for the server's Minecraft version and Files lists everything instead.</summary>
+/// <summary>VersionMatched is false when nothing is tagged for the server's Minecraft version and Files lists other versions instead.</summary>
 public record CurseForgeFileList(List<CurseForgeFile> Files, bool VersionMatched);
 
 /// <summary>Same shape and reasoning as ModrinthInstallResult — see its own doc comment.</summary>
@@ -89,43 +90,88 @@ public sealed class CurseForgeService
         if (classId is null) return new CurseForgeSearchResult([], 0);
 
         var apiKey = await RequireApiKeyAsync();
-        // CurseForge matches gameVersion exactly, which hides plugins tagged only "26.4" from a
-        // 26.4.1 server. Plugins are searched without it; the file list sorts out compatibility.
+        // Many plugins keep working on versions their author never tagged, so plugins are
+        // searched without a version; the file list sorts out compatibility.
         var gameVersion = classId == ClassPlugins ? null : profile.MinecraftVersion;
         return await _client.SearchAsync(apiKey, query, classId.Value, modLoaderType, gameVersion, offset, limit, ct);
     }
 
     /// <summary>
-    /// Files to choose from. When none of a plugin's files is tagged for the server's
-    /// Minecraft version, all of them are returned with VersionMatched false: many plugins
-    /// keep working on versions their author never tagged, but only the user can decide that.
+    /// Files to choose from, with VersionMatched false when none is tagged for the server's
+    /// Minecraft version. A plugin then lists every version: many keep working long after their
+    /// last tag, but only the user can decide that. A mod only goes as far as "26.4" for 26.4.1.
     /// </summary>
     public async Task<CurseForgeFileList> GetFilesAsync(ServerProfile profile, int modId, CancellationToken ct)
     {
         var apiKey = await RequireApiKeyAsync();
-        var files = await GetCompatibleFilesAsync(apiKey, profile, modId, ct);
-        if (files.Count > 0 || LoaderInfo(profile.Type).ClassId != ClassPlugins || string.IsNullOrEmpty(profile.MinecraftVersion))
-            return new CurseForgeFileList(files, true);
+        var (files, exact) = await GetCompatibleFilesAsync(apiKey, profile, modId, ct);
+        var isPlugin = LoaderInfo(profile.Type).ClassId == ClassPlugins;
+        if (files.Count > 0) return new CurseForgeFileList(files, exact || isPlugin);
+        if (!isPlugin || string.IsNullOrEmpty(profile.MinecraftVersion)) return new CurseForgeFileList([], true);
 
         return new CurseForgeFileList(await _client.GetModFilesAsync(apiKey, modId, null, null, ct), false);
     }
 
     /// <summary>
-    /// Files tagged for the server's loader and Minecraft version, newest first. Plugin authors
-    /// often tag only "26.4" for all of 26.4.x, so plugins fall back to that when nothing has
-    /// the exact version. Mods are tagged precisely and get no fallback.
+    /// Files tagged for the server's loader and Minecraft version, newest first. Falls back to
+    /// "26.4" when nothing is tagged 26.4.1, which Exact reports.
     /// </summary>
-    private async Task<List<CurseForgeFile>> GetCompatibleFilesAsync(
+    private async Task<(List<CurseForgeFile> Files, bool Exact)> GetCompatibleFilesAsync(
         string apiKey, ServerProfile profile, int modId, CancellationToken ct)
     {
-        var (classId, modLoaderType) = LoaderInfo(profile.Type);
+        var (_, modLoaderType) = LoaderInfo(profile.Type);
         var files = await _client.GetModFilesAsync(apiKey, modId, modLoaderType, profile.MinecraftVersion, ct);
-        if (files.Count > 0 || classId != ClassPlugins) return files;
+        if (files.Count > 0 || CurseForgeClient.WithoutPatch(profile.MinecraftVersion) is not { } shorter)
+            return (files, true);
+        return (await _client.GetModFilesAsync(apiKey, modId, modLoaderType, shorter, ct), false);
+    }
 
-        var parts = (profile.MinecraftVersion ?? "").Split('.');
-        return parts.Length == 3
-            ? await _client.GetModFilesAsync(apiKey, modId, modLoaderType, $"{parts[0]}.{parts[1]}", ct)
-            : files;
+    /// <summary>
+    /// Every required dependency, including those of the dependencies themselves, that isn't
+    /// installed yet. Missing holds the ones with no file for this server.
+    /// </summary>
+    private async Task<(List<CurseForgeFile> ToInstall, List<int> Missing)> ResolveDependenciesAsync(
+        string apiKey, ServerSupervisor sup, CurseForgeFile file, CancellationToken ct)
+    {
+        var profile = sup.ActiveProfile!;
+        var dir = Path.Combine(profile.WorkingDirectory, TargetFolder(profile.Type));
+        var present = (await ListInstalledAsync(sup))
+            .Where(i => File.Exists(Path.Combine(dir, i.FileName))).Select(i => i.ModId).ToHashSet();
+
+        List<CurseForgeFile> toInstall = [];
+        List<int> missing = [];
+        HashSet<int> seen = [file.ModId];
+        Queue<int> pending = new(RequiredBy(file));
+        while (pending.TryDequeue(out var modId))
+        {
+            if (!seen.Add(modId)) continue;
+
+            List<CurseForgeFile> files;
+            try { files = (await GetCompatibleFilesAsync(apiKey, profile, modId, ct)).Files; }
+            catch (HttpRequestException ex) when (ex.StatusCode == HttpStatusCode.NotFound) { files = []; }
+
+            if (files.Count == 0)
+            {
+                if (!present.Contains(modId)) missing.Add(modId);
+                continue;
+            }
+
+            var pick = NewestFile.Pick(files, f => f.ReleaseType);
+            // The same file may have come from Modrinth or by hand, which isn't tracked here.
+            if (!present.Contains(modId) && !File.Exists(Path.Combine(dir, Path.GetFileName(pick.FileName)))) toInstall.Add(pick);
+            foreach (var next in RequiredBy(pick)) pending.Enqueue(next);
+        }
+        return (toInstall, missing);
+
+        static IEnumerable<int> RequiredBy(CurseForgeFile f)
+            => f.Dependencies.Where(d => d.RelationType == "required").Select(d => d.ModId);
+    }
+
+    /// <summary>A dependency can point at a mod that has since been deleted.</summary>
+    private async Task<string> NameOrIdAsync(string apiKey, int modId, CancellationToken ct)
+    {
+        try { return await _client.GetModNameAsync(apiKey, modId, ct); }
+        catch (HttpRequestException ex) when (ex.StatusCode == HttpStatusCode.NotFound) { return $"CurseForge project {modId}"; }
     }
 
     public async Task<CurseForgeInstallResult> InstallAsync(
@@ -139,48 +185,46 @@ public sealed class CurseForgeService
 
         var apiKey = await RequireApiKeyAsync();
         var file = await _client.GetFileAsync(apiKey, modId, fileId, ct);
-        var required = file.Dependencies.Where(d => d.RelationType == "required").ToList();
+        // Worked out before anything is written, so a failed lookup leaves the server untouched.
+        var (toInstall, missing) = await ResolveDependenciesAsync(apiKey, sup, file, ct);
 
-        if (required.Count > 0 && !includeDependencies)
+        if (toInstall.Count + missing.Count > 0 && !includeDependencies)
         {
             List<CurseForgeRequiredDependency> deps = [];
-            foreach (var dep in required)
-                deps.Add(new CurseForgeRequiredDependency(dep.ModId, await _client.GetModNameAsync(apiKey, dep.ModId, ct)));
+            foreach (var id in toInstall.Select(f => f.ModId).Concat(missing))
+                deps.Add(new CurseForgeRequiredDependency(id, await NameOrIdAsync(apiKey, id, ct)));
             return new CurseForgeInstallResult(true, deps, [], []);
         }
 
         List<CurseForgeInstall> installed = [];
         List<string> warnings = [];
-        var (primary, primaryWarning) = await InstallOneAsync(sup, apiKey, file, ct);
-        installed.Add(primary);
+        var (primary, primaryWarning) = await InstallOneAsync(sup, apiKey, file, isDependency: false, ct);
+        installed.Add(primary!);
         if (primaryWarning is not null) warnings.Add(primaryWarning);
 
-        if (includeDependencies)
+        foreach (var dep in toInstall)
         {
-            foreach (var dep in required)
+            // The file the user asked for is in place by now, so a dependency that can't be
+            // fetched is something to tell them about, not a failed install.
+            try
             {
-                var depFiles = await GetCompatibleFilesAsync(apiKey, profile, dep.ModId, ct);
-                // No compatible file found for this dependency — skip it rather
-                // than failing the whole install; the primary file already succeeded.
-                if (depFiles.Count > 0)
-                {
-                    var (depInstall, depWarning) = await InstallOneAsync(sup, apiKey, depFiles[0], ct);
-                    installed.Add(depInstall);
-                    if (depWarning is not null) warnings.Add(depWarning);
-                }
-                else
-                {
-                    var name = await _client.GetModNameAsync(apiKey, dep.ModId, ct);
-                    warnings.Add($"\"{name}\" is required but has no file marked for this server's version, so it was not installed. Install it yourself from Browse.");
-                }
+                var (depInstall, depWarning) = await InstallOneAsync(sup, apiKey, dep, isDependency: true, ct);
+                if (depInstall is not null) installed.Add(depInstall);
+                if (depWarning is not null) warnings.Add(depWarning);
+            }
+            catch (Exception ex) when (ex is InvalidOperationException or HttpRequestException)
+            {
+                warnings.Add($"A required dependency was not installed: {ex.Message}");
             }
         }
+        foreach (var id in missing)
+            warnings.Add($"\"{await NameOrIdAsync(apiKey, id, ct)}\" is listed as required but has no file for this server, so it was not installed.");
 
         return new CurseForgeInstallResult(false, [], installed, warnings);
     }
 
-    private async Task<(CurseForgeInstall Install, string? Warning)> InstallOneAsync(
-        ServerSupervisor sup, string apiKey, CurseForgeFile file, CancellationToken ct)
+    private async Task<(CurseForgeInstall? Install, string? Warning)> InstallOneAsync(
+        ServerSupervisor sup, string apiKey, CurseForgeFile file, bool isDependency, CancellationToken ct)
     {
         var profile = sup.ActiveProfile!;
         var dir = Path.Combine(profile.WorkingDirectory, TargetFolder(profile.Type));
@@ -204,7 +248,9 @@ public sealed class CurseForgeService
         // clean up the old file when the new one has a different name.
         var previousFileName = (await LoadAsync())
             .FirstOrDefault(i => i.ServerId == sup.ServerId && i.ModId == file.ModId)?.FileName;
-        var warning = await InstalledJarWriter.WriteAsync(_downloader, downloadUrl, dir, fileName, previousFileName, ct);
+        var (written, warning) = await InstalledJarWriter.WriteAsync(
+            _downloader, downloadUrl, dir, fileName, previousFileName, isDependency, ct);
+        if (!written) return (null, null);
 
         var install = new CurseForgeInstall
         {
@@ -246,7 +292,7 @@ public sealed class CurseForgeService
         {
             try
             {
-                var files = await GetCompatibleFilesAsync(apiKey, profile, install.ModId, ct);
+                var (files, _) = await GetCompatibleFilesAsync(apiKey, profile, install.ModId, ct);
                 if (files.Count == 0)
                 {
                     result.Add(new CurseForgeUpdateStatus(
@@ -256,7 +302,7 @@ public sealed class CurseForgeService
                     continue;
                 }
 
-                var latest = files[0];
+                var latest = NewestFile.Pick(files, f => f.ReleaseType, f => f.Id == install.FileId);
                 result.Add(new CurseForgeUpdateStatus(
                     install.ModId, install.FileId, install.FileName,
                     latest.Id, latest.DisplayName, latest.ReleaseType, latest.FileDate,
