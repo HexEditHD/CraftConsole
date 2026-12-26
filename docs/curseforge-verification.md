@@ -7,6 +7,21 @@ wrong (see the commit that added this file), but the assumptions themselves are 
 against the real API. Run this checklist once a key is available, in order — each item names the
 exact request and the exact thing to check. Expect about ten minutes.
 
+## Results so far (2026-12-26)
+
+Run with a real key against the live API. `/mods/search` answered 403 for that key at first, while
+mods, files and downloads worked, and started working some minutes later without any change here.
+
+| Item | Result |
+|---|---|
+| 1. `gameVersion` for plugins | **Unreliable, as suspected.** Matching is exact: WorldGuard files tagged `26.4` are not returned for `26.4.1`. The file list now falls back to `26.4`, then to all versions; plugin search no longer sends `gameVersion`. |
+| 1. Search itself | Works. `gameVersion` hid WorldEdit and Vault from a 26.4.1 server. The default order also buried the obvious result (WorldGuard was not in the first 24 hits for "worldguard"), so the panel now sorts by popularity. |
+| 2. Class and loader ids | Correct. |
+| 3. Page size and order | Newest first already. 100 per page also works; the panel keeps 50. |
+| 4. Rate limiting | **Still open** — 400 requests for one mod in under two seconds (possibly served from CurseForge's cache) got no 429, so the real response and its headers are unseen. Only the unit tests cover it. |
+| 5. Distribution disabled | 403 from `/download-url`, as assumed (EssentialsX). |
+| 6. CDN headers | Downloads work, including through the panel: WorldGuard, WorldEdit and Vault all loaded on Paper 26.4.1. |
+
 Get a free key from <https://console.curseforge.com/> (Eternal API keys), then either export it as
 an environment variable for use with `curl`/a REST client, or paste it into Settings → Integrations
 & about in a running instance of the panel and use the Plugins screen directly.

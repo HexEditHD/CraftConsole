@@ -6,6 +6,9 @@ namespace CraftConsole.Web.Services;
 
 public record CurseForgeRequiredDependency(int ModId, string ModName);
 
+/// <summary>VersionMatched is false when nothing is tagged for the server's Minecraft version and Files lists everything instead.</summary>
+public record CurseForgeFileList(List<CurseForgeFile> Files, bool VersionMatched);
+
 /// <summary>Same shape and reasoning as ModrinthInstallResult — see its own doc comment.</summary>
 public record CurseForgeInstallResult(
     bool NeedsDependencyConfirmation,
@@ -18,7 +21,7 @@ public record CurseForgeInstallResult(
 /// files 404, its class id no longer applies, …) — one bad row must not blank
 /// the whole list. UpdateAvailable compares against the newest *compatible*
 /// file, not a semver comparison, since CheckUpdatesAsync already filters by
-/// loader and Minecraft version the same way GetFilesAsync does.
+/// loader and Minecraft version (see GetCompatibleFilesAsync).
 /// </summary>
 public record CurseForgeUpdateStatus(
     int ModId, int InstalledFileId, string InstalledFileName,
@@ -86,14 +89,43 @@ public sealed class CurseForgeService
         if (classId is null) return new CurseForgeSearchResult([], 0);
 
         var apiKey = await RequireApiKeyAsync();
-        return await _client.SearchAsync(apiKey, query, classId.Value, modLoaderType, profile.MinecraftVersion, offset, limit, ct);
+        // CurseForge matches gameVersion exactly, which hides plugins tagged only "26.4" from a
+        // 26.4.1 server. Plugins are searched without it; the file list sorts out compatibility.
+        var gameVersion = classId == ClassPlugins ? null : profile.MinecraftVersion;
+        return await _client.SearchAsync(apiKey, query, classId.Value, modLoaderType, gameVersion, offset, limit, ct);
     }
 
-    public async Task<List<CurseForgeFile>> GetFilesAsync(ServerProfile profile, int modId, CancellationToken ct)
+    /// <summary>
+    /// Files to choose from. When none of a plugin's files is tagged for the server's
+    /// Minecraft version, all of them are returned with VersionMatched false: many plugins
+    /// keep working on versions their author never tagged, but only the user can decide that.
+    /// </summary>
+    public async Task<CurseForgeFileList> GetFilesAsync(ServerProfile profile, int modId, CancellationToken ct)
     {
-        var (_, modLoaderType) = LoaderInfo(profile.Type);
         var apiKey = await RequireApiKeyAsync();
-        return await _client.GetModFilesAsync(apiKey, modId, modLoaderType, profile.MinecraftVersion, ct);
+        var files = await GetCompatibleFilesAsync(apiKey, profile, modId, ct);
+        if (files.Count > 0 || LoaderInfo(profile.Type).ClassId != ClassPlugins || string.IsNullOrEmpty(profile.MinecraftVersion))
+            return new CurseForgeFileList(files, true);
+
+        return new CurseForgeFileList(await _client.GetModFilesAsync(apiKey, modId, null, null, ct), false);
+    }
+
+    /// <summary>
+    /// Files tagged for the server's loader and Minecraft version, newest first. Plugin authors
+    /// often tag only "26.4" for all of 26.4.x, so plugins fall back to that when nothing has
+    /// the exact version. Mods are tagged precisely and get no fallback.
+    /// </summary>
+    private async Task<List<CurseForgeFile>> GetCompatibleFilesAsync(
+        string apiKey, ServerProfile profile, int modId, CancellationToken ct)
+    {
+        var (classId, modLoaderType) = LoaderInfo(profile.Type);
+        var files = await _client.GetModFilesAsync(apiKey, modId, modLoaderType, profile.MinecraftVersion, ct);
+        if (files.Count > 0 || classId != ClassPlugins) return files;
+
+        var parts = (profile.MinecraftVersion ?? "").Split('.');
+        return parts.Length == 3
+            ? await _client.GetModFilesAsync(apiKey, modId, modLoaderType, $"{parts[0]}.{parts[1]}", ct)
+            : files;
     }
 
     public async Task<CurseForgeInstallResult> InstallAsync(
@@ -125,10 +157,9 @@ public sealed class CurseForgeService
 
         if (includeDependencies)
         {
-            var (_, modLoaderType) = LoaderInfo(profile.Type);
             foreach (var dep in required)
             {
-                var depFiles = await _client.GetModFilesAsync(apiKey, dep.ModId, modLoaderType, profile.MinecraftVersion, ct);
+                var depFiles = await GetCompatibleFilesAsync(apiKey, profile, dep.ModId, ct);
                 // No compatible file found for this dependency — skip it rather
                 // than failing the whole install; the primary file already succeeded.
                 if (depFiles.Count > 0)
@@ -136,6 +167,11 @@ public sealed class CurseForgeService
                     var (depInstall, depWarning) = await InstallOneAsync(sup, apiKey, depFiles[0], ct);
                     installed.Add(depInstall);
                     if (depWarning is not null) warnings.Add(depWarning);
+                }
+                else
+                {
+                    var name = await _client.GetModNameAsync(apiKey, dep.ModId, ct);
+                    warnings.Add($"\"{name}\" is required but has no file marked for this server's version, so it was not installed. Install it yourself from Browse.");
                 }
             }
         }
@@ -201,7 +237,6 @@ public sealed class CurseForgeService
         if (installs.Count == 0) return []; // no API key needed if nothing to check
 
         var apiKey = await RequireApiKeyAsync();
-        var (_, modLoaderType) = LoaderInfo(profile.Type);
 
         List<CurseForgeUpdateStatus> result = [];
         // Sequential, not Task.WhenAll — CurseForge's per-key rate limits are
@@ -211,13 +246,13 @@ public sealed class CurseForgeService
         {
             try
             {
-                var files = await _client.GetModFilesAsync(apiKey, install.ModId, modLoaderType, profile.MinecraftVersion, ct);
+                var files = await GetCompatibleFilesAsync(apiKey, profile, install.ModId, ct);
                 if (files.Count == 0)
                 {
                     result.Add(new CurseForgeUpdateStatus(
                         install.ModId, install.FileId, install.FileName,
                         null, null, null, null,
-                        false, "No file compatible with this server is published any more."));
+                        false, "No published file is marked for this server's version."));
                     continue;
                 }
 

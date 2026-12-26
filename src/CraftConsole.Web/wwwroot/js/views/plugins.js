@@ -84,9 +84,11 @@ const PROVIDERS = {
     search: query => api.get(`/api/curseforge/search?query=${encodeURIComponent(query)}&limit=24`),
     normalizeHit: h => ({ key: h.modId, title: h.name, author: h.author, downloads: h.downloads, iconUrl: h.iconUrl, description: h.summary }),
     listOptions: async key => {
-      const files = await api.get(`/api/curseforge/files?modId=${encodeURIComponent(key)}`);
+      const { files, versionMatched } = await api.get(`/api/curseforge/files?modId=${encodeURIComponent(key)}`);
       return files.map(f => ({
         label: f.displayName || f.fileName, channel: f.releaseType, published: f.fileDate,
+        // Set only when nothing is tagged for this server, so the user has to judge.
+        madeFor: versionMatched ? null : minecraftVersions(f.gameVersions),
         target: { modId: key, fileId: f.id },
       }));
     },
@@ -101,13 +103,22 @@ const PROVIDERS = {
 const depName = d => d.projectTitle ?? d.modName;
 const installName = i => i.projectTitle ?? i.modName;
 
+/** CurseForge mixes loader names and "Client"/"Server" into gameVersions; keep the versions, newest first. */
+function minecraftVersions(tags) {
+  const versions = (tags ?? []).filter(t => /^\d/.test(t))
+    .sort((a, b) => b.localeCompare(a, undefined, { numeric: true }));
+  if (!versions.length) return 'unknown version';
+  return versions.slice(0, 3).join(', ') + (versions.length > 3 ? ` +${versions.length - 3} more` : '');
+}
+
 // ── Version picker ───────────────────────────────────────────────────────
 // Module scope, not renderBrowseTab-local: the Installed tab's Update action
 // (Check-for-updates) reuses installTarget too, and neither this nor
 // pickVersion closes over anything from that view.
 function optionLabel(o) {
   const channel = o.channel ? `${o.channel}, ` : '';
-  return `${o.label}  —  ${channel}${timeAgo(o.published)}`;
+  const madeFor = o.madeFor ? `  —  for ${o.madeFor}` : '';
+  return `${o.label}  —  ${channel}${timeAgo(o.published)}${madeFor}`;
 }
 
 /** Resolves to the chosen {versionId} / {modId, fileId} target, or null if cancelled. */
@@ -118,6 +129,7 @@ async function pickVersion(provider, key, title) {
   if (!options.length) { toast(`No file of "${title}" is compatible with this server.`, 'err'); return null; }
 
   const running = ['Running', 'Starting'].includes(state.status?.status ?? 'Stopped');
+  const unmatched = options.some(o => o.madeFor);
 
   return new Promise(resolve => {
     const select = h('select', { class: 'select' },
@@ -146,11 +158,19 @@ async function pickVersion(provider, key, title) {
               h('span', {},
                 'The server is running. The new file loads on the next restart, and on Windows the old one may be locked until then.'))
           : null,
+        unmatched
+          ? h('div', { class: 'banner warn inline', style: { margin: '0 0 14px' } },
+              icon('alert'),
+              h('span', {},
+                "No file is marked for this server's Minecraft version, so all of them are listed. An older one may still work — check the plugin's page first."))
+          : null,
         h('div', { class: 'field' },
           h('label', {}, 'Version'),
           h('div', { style: { display: 'flex', gap: '6px', alignItems: 'center' } }, select, channelTag),
           h('span', { class: 'hint' },
-            "Newest first. Only versions matching this server's loader and Minecraft version are listed."))),
+            unmatched
+              ? 'Newest first, with the Minecraft versions each file is marked for.'
+              : "Newest first. Only versions matching this server's loader and Minecraft version are listed."))),
       onClose: () => resolve(picked),
       actions: [
         { label: 'Cancel', kind: 'ghost' },

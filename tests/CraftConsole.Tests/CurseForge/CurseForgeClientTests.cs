@@ -77,6 +77,8 @@ public class CurseForgeClientTests
         Assert.Equal("5", QueryParam(uri, "classId"));
         Assert.Equal("luckperms", QueryParam(uri, "searchFilter"));
         Assert.Equal("10", QueryParam(uri, "index"));
+        Assert.Equal("2", QueryParam(uri, "sortField")); // popularity
+        Assert.Equal("desc", QueryParam(uri, "sortOrder"));
         Assert.Equal("20", QueryParam(uri, "pageSize"));
     }
 
@@ -141,7 +143,7 @@ public class CurseForgeClientTests
     }
 
     [Fact]
-    public async Task Search_throws_a_clear_error_when_the_api_key_is_rejected()
+    public async Task Search_says_the_request_was_refused_rather_than_blaming_the_key_on_a_403()
     {
         var client = NewClient(out var handler);
         handler.Status(HttpStatusCode.Forbidden);
@@ -149,6 +151,7 @@ public class CurseForgeClientTests
         var ex = await Assert.ThrowsAsync<InvalidOperationException>(
             () => client.SearchAsync("bad-key", "q", 6, null, null, 0, 20));
 
+        Assert.Contains("refused this request", ex.Message);
         Assert.Contains("API key", ex.Message);
     }
 
