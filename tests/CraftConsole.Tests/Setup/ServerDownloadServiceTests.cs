@@ -190,6 +190,56 @@ public class ServerDownloadServiceTests
         Assert.EndsWith("server.jar", url);
     }
 
+    [Fact]
+    public async Task NeoForge_lists_the_newest_builds_of_every_line_and_latest_is_never_a_backport()
+    {
+        var published = Enumerable.Range(1, 60).Select(i => $"26.2.0.{i}-beta")
+            .Prepend("0.25w14craftmine.3-beta")
+            .Append("21.1.240").Append("21.1.241"); // a fix for an old line, published last
+        var body = "<metadata>" + string.Concat(published.Select(v => $"<version>{v}</version>")) + "</metadata>";
+        var service = NewService(body, body);
+
+        var versions = await service.FetchVersionsAsync(ServerType.NeoForge);
+        var (latest, _) = await service.ResolveVersionAsync(ServerType.NeoForge);
+
+        Assert.Equal(
+            ["26.2.0.60-beta", "26.2.0.59-beta", "26.2.0.58-beta", "26.2.0.57-beta", "26.2.0.56-beta",
+             "21.1.241", "21.1.240"], versions);
+        Assert.Equal("26.2.0.60-beta", latest);
+    }
+
+    // ── The whole list ───────────────────────────────────────────────────
+
+    [Fact]
+    public async Task Older_Minecraft_versions_are_offered_too()
+    {
+        var names = Enumerable.Range(0, 60).Select(i => $"1.{99 - i}").ToList();
+        var paper = $$"""{"versions":{"1":[{{string.Join(",", names.Select(n => $"\"{n}\""))}}]} }""";
+        var fabric = "[" + string.Join(",", names.Select(n => $$"""{"version":"{{n}}","stable":true}""")) + "]";
+
+        Assert.Equal(names, await NewService(paper).FetchVersionsAsync(ServerType.Paper));
+        Assert.Equal(names, await NewService(fabric).FetchVersionsAsync(ServerType.Fabric));
+    }
+
+    [Fact]
+    public async Task Vanilla_stops_where_Mojang_stops_offering_a_server()
+    {
+        var body = """{"versions":[{"id":"1.2.5","type":"release"},{"id":"1.2.4","type":"release"},{"id":"1.0","type":"release"}]}""";
+
+        Assert.Equal(["1.2.5"], await NewService(body).FetchVersionsAsync(ServerType.Vanilla));
+    }
+
+    [Fact]
+    public async Task Paper_latest_is_a_release_even_when_a_pre_release_is_newer()
+    {
+        const string versionsBody = """{ "versions": { "26.5": ["26.5-rc-1"], "26.4": ["26.4.1"] } }""";
+        const string buildBody = """{ "downloads": { "server:default": { "url": "https://x.test/p.jar" } } }""";
+
+        var (version, _) = await NewService(versionsBody, buildBody).ResolveVersionAsync(ServerType.Paper);
+
+        Assert.Equal("26.4.1", version);
+    }
+
     // ── Manual types ─────────────────────────────────────────────────────
 
     [Theory]
