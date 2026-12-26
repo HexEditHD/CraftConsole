@@ -132,16 +132,28 @@ public sealed class ServerProcessManager : IMinecraftServer
     public async Task StopAsync(CancellationToken ct = default)
     {
         System.Diagnostics.Process? process;
+        bool alreadyStopping;
 
         lock (_gate)
         {
+            alreadyStopping = _status == ServerStatus.Stopping;
+
             // Starting is included deliberately: a server that never reached Running
             // — still generating a world, or halted at the EULA prompt — was
             // previously unstoppable, and the orphaned JVM outlived the panel.
-            if (_status is not (ServerStatus.Running or ServerStatus.Starting))
+            if (!alreadyStopping && _status is not (ServerStatus.Running or ServerStatus.Starting))
                 return;
 
             process = _process;
+        }
+
+        // Someone else asked first. Wait with them: a caller that goes on to restart, or to
+        // close the panel, must not do so while the world is still being saved.
+        if (alreadyStopping)
+        {
+            if (process is not null)
+                await WaitForExitAsync(process, _stopTimeout + KillGracePeriod, ct);
+            return;
         }
 
         PublishStatus(ServerStatus.Stopping);
