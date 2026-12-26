@@ -104,7 +104,14 @@ export default {
     }
 
     async function openRestore(job) {
-      const serverStopped = ['Stopped', 'Crashed'].includes(state.status?.status ?? 'Stopped');
+      const server = state.servers.find(s => s.id === job.serverId);
+      const serverStopped = ['Stopped', 'Crashed'].includes(server?.status ?? 'Stopped');
+      // Archives hold each source by name, so its parent is the folder that puts it back.
+      // The selected server's folder would be another server's world. Left empty when the
+      // sources came from different places and there is no single right answer.
+      const parents = new Set(job.sourcePaths.map(p => p.trim()).filter(Boolean)
+        .map(p => p.replace(/[\\/]+$/, '').replace(/[\\/][^\\/]*$/, '')));
+      const defaultTarget = parents.size === 1 ? [...parents][0] : '';
 
       let archives = [];
       try { archives = (await api.get(`/api/backups/${job.id}/archives`)).archives ?? []; }
@@ -129,7 +136,7 @@ export default {
 
       const target = h('input', {
         class: 'input',
-        value: state.status?.profile?.workingDirectory ?? '',
+        value: defaultTarget,
         placeholder: 'Directory to extract into',
       });
 
@@ -143,12 +150,12 @@ export default {
                 style: { margin: '0 0 14px' },
               },
                 icon('alert'),
-                h('span', {}, 'Stop the server first. Restoring over a running world would be overwritten by the next autosave.'))
+                h('span', {}, `Stop “${server.name}” first. Restoring over a running world would corrupt it.`))
             : null,
           h('div', { class: 'field' }, h('label', {}, 'Archive'), select),
           h('div', { class: 'field' },
             h('label', {}, 'Restore into'),
-            withBrowse(target, { defaultPath: state.status?.profile?.workingDirectory }),
+            withBrowse(target, { defaultPath: defaultTarget }),
             h('span', { class: 'hint' },
               'Files in the archive overwrite files of the same name. Anything else in the directory is left untouched.')),
           h('p', { class: 'dimmer small prose' },
@@ -159,7 +166,6 @@ export default {
             label: 'Restore',
             kind: 'danger',
             onClick: async () => {
-              if (!serverStopped) { toast('Stop the server before restoring.', 'err'); return false; }
               if (!target.value.trim()) { toast('A target directory is required.', 'err'); return false; }
 
               const archive = select.value;
@@ -259,7 +265,7 @@ export default {
         if (evt.phase === 'done') {
           running.delete(evt.id);
           if (evt.skipped?.length)
-            toast(`Backup “${evt.name}” finished, but ${evt.skipped.length} file${evt.skipped.length === 1 ? ' was' : 's were'} locked and skipped: ${evt.skipped.slice(0, 3).join(', ')}${evt.skipped.length > 3 ? '…' : ''}`, 'err');
+            toast(`Backup “${evt.name}” finished, but ${evt.skipped.length} file${evt.skipped.length === 1 ? ' was' : 's were'} missing or locked and skipped: ${evt.skipped.slice(0, 3).join(', ')}${evt.skipped.length > 3 ? '…' : ''}`, 'err');
           else toast(`Backup “${evt.name}” finished`);
           load();
         } else if (evt.phase === 'error') {

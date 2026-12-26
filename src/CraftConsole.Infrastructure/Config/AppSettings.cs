@@ -40,11 +40,6 @@ public class AppSettings
         return await JsonSerializer.DeserializeAsync<AppSettings>(stream, JsonOptions) ?? new AppSettings();
     }
 
-    public async Task SaveAsync(string appDataPath)
-    {
-        var path = Path.Combine(appDataPath, "settings.json");
-        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-        await using var stream = File.Create(path);
-        await JsonSerializer.SerializeAsync(stream, this, JsonOptions);
-    }
+    public Task SaveAsync(string appDataPath)
+        => new JsonFileStore<AppSettings>(appDataPath, "settings.json").SaveAsync(this);
 }

@@ -127,6 +127,10 @@ public sealed class ProfilesService
         if (string.IsNullOrWhiteSpace(profile.Name))
             throw new InvalidOperationException("A profile name is required.");
 
+        // No path can hold one, and a saved profile that did made the whole server list fail.
+        if (new[] { profile.JarPath, profile.WorkingDirectory, profile.JavaPath }.Any(p => p?.Contains('\0') == true))
+            throw new InvalidOperationException("A path contains characters that aren't allowed.");
+
         switch (profile.Mode)
         {
             case ConnectionMode.Managed when string.IsNullOrWhiteSpace(profile.JarPath):

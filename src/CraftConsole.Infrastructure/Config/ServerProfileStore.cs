@@ -38,10 +38,7 @@ public class ServerProfileStore
         return profiles;
     }
 
-    public async Task SaveAsync(IEnumerable<ServerProfile> profiles)
-    {
-        Directory.CreateDirectory(Path.GetDirectoryName(_filePath)!);
-        await using var stream = File.Create(_filePath);
-        await JsonSerializer.SerializeAsync(stream, profiles, JsonOptions);
-    }
+    public Task SaveAsync(IEnumerable<ServerProfile> profiles)
+        => new JsonFileStore<IEnumerable<ServerProfile>>(Path.GetDirectoryName(_filePath)!, Path.GetFileName(_filePath))
+            .SaveAsync(profiles);
 }

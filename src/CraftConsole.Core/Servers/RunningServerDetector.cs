@@ -55,6 +55,17 @@ public sealed partial class RunningServerDetector(Func<IEnumerable<JavaProcess>>
         => string.Equals(RealPath(a), RealPath(b),
             OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
 
+    /// <summary>Whether the two are the same folder or one is inside the other.</summary>
+    public static bool Overlap(string a, string b)
+    {
+        static string WithSeparator(string path)
+            => Path.EndsInDirectorySeparator(path) ? path : path + Path.DirectorySeparatorChar;
+
+        var (first, second) = (WithSeparator(RealPath(a)), WithSeparator(RealPath(b)));
+        var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        return first.StartsWith(second, comparison) || second.StartsWith(first, comparison);
+    }
+
     /// <summary>Null when the process isn't a Minecraft server.</summary>
     internal static RunningServer? Describe(JavaProcess process)
     {

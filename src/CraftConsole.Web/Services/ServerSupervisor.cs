@@ -57,6 +57,12 @@ public sealed partial class ServerSupervisor : IAsyncDisposable
     private IDisposable? _statusSub;
 
     private string _serverVersion = "";
+
+    /// <summary>What the running server logged, or else what its profile says.</summary>
+    internal string MinecraftVersion
+    {
+        get { lock (_lock) return _serverVersion.Length > 0 ? _serverVersion : ActiveProfile?.MinecraftVersion ?? ""; }
+    }
     private int _maxPlayers = 20;
     private DateTimeOffset? _startedAt;
     private bool _eulaRequired;
@@ -133,6 +139,8 @@ public sealed partial class ServerSupervisor : IAsyncDisposable
 
     // ── Lifecycle ─────────────────────────────────────────────────────────
 
+    private volatile bool _closed;
+
     public Task StartAsync(ServerProfile profile, CancellationToken ct = default)
     {
         // A manual start supersedes any auto-restart still waiting out its backoff.
@@ -147,8 +155,15 @@ public sealed partial class ServerSupervisor : IAsyncDisposable
         await _startGate.WaitAsync(ct);
         try
         {
+            // Without this a restart caught in its pause between stopping and starting would
+            // launch a server after the panel stopped them all, leaving it with no owner.
+            if (_closed)
+                throw new InvalidOperationException("The panel is shutting down or this server was removed.");
             if (Status is ServerStatus.Running or ServerStatus.Starting)
                 throw new InvalidOperationException("The server is already running.");
+            // Its process still holds the world until it has finished saving.
+            if (Status is ServerStatus.Stopping)
+                throw new InvalidOperationException("The server is still stopping. Start it again once it has stopped.");
 
             await DisposeServerAsync();
 
@@ -310,7 +325,7 @@ public sealed partial class ServerSupervisor : IAsyncDisposable
 
     public async Task SendCommandAsync(string command, CancellationToken ct = default)
     {
-        var cmd = command.Trim();
+        var cmd = command?.Trim() ?? ""; // a request body can leave it out
         if (cmd.Length == 0) return;
 
         // A line break here would let one call write two lines to the child's
@@ -636,6 +651,8 @@ public sealed partial class ServerSupervisor : IAsyncDisposable
         {
             _startedAt = (_server as AttachedMinecraftServer)?.StartedAt ?? DateTimeOffset.UtcNow;
             _reachedRunning = true;
+            // It would have exited by now if it needed one; versions before 1.7.10 don't.
+            lock (_lock) _eulaRequired = false;
         }
 
         if (status is ServerStatus.Stopped or ServerStatus.Crashed)
@@ -859,9 +876,30 @@ public sealed partial class ServerSupervisor : IAsyncDisposable
         }
     }
 
+    /// <summary>Whether a server on this machine is up, starting or still saving in this folder.</summary>
+    internal bool IsLiveIn(string folder)
+        => Status is not (ServerStatus.Stopped or ServerStatus.Crashed)
+            && ActiveProfile is { Mode: ConnectionMode.Managed } profile
+            && ServerRegistry.FolderOf(profile) is { } own
+            && RunningServerDetector.SameDirectory(own, folder);
+
+    /// <summary>Refuses every later start, including a restart already under way.</summary>
+    internal void Close() => _closed = true;
+
     public async ValueTask DisposeAsync()
     {
+        Close();
         CancelPendingRestart();
+
+        // A start that got in first finishes launching, so there is a process here to stop.
+        // Bounded because one connecting to an unreachable RCON host can take a while.
+        var entered = await _startGate.WaitAsync(TimeSpan.FromSeconds(10));
+        try { await StopAndDisposeServerAsync(); }
+        finally { if (entered) _startGate.Release(); }
+    }
+
+    private async Task StopAndDisposeServerAsync()
+    {
         // Only a managed process this panel launched is the panel's to shut down. Auto-stopping here
         // would be wrong for RCON — it would shut down someone else's running
         // server as a side effect of the panel itself closing, or of the operator
@@ -869,7 +907,7 @@ public sealed partial class ServerSupervisor : IAsyncDisposable
         // DisposeServerAsync below for that too).
         // An attached one is left running too: it outlived one panel already.
         if (ActiveProfile?.Mode == ConnectionMode.Managed && !IsAttached
-            && Status is ServerStatus.Running or ServerStatus.Starting)
+            && Status is ServerStatus.Running or ServerStatus.Starting or ServerStatus.Stopping)
         {
             try { await StopAsync(); }
             catch { /* best-effort graceful stop on shutdown */ }
