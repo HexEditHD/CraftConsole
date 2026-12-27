@@ -1,5 +1,6 @@
 using System.Globalization;
 using CraftConsole.Core.Models;
+using CraftConsole.Core.Servers;
 
 namespace CraftConsole.Web.Services;
 
@@ -54,7 +55,7 @@ public static class AutomationValidator
         return null;
     }
 
-    public static string? ValidateBackupJob(BackupJob job)
+    public static string? ValidateBackupJob(BackupJob job, IEnumerable<BackupJob>? otherJobs = null)
     {
         var name = job.Name?.Trim();
         if (string.IsNullOrEmpty(name))
@@ -67,6 +68,17 @@ public static class AutomationValidator
             return "A backup job needs a destination folder.";
         if (job.KeepLast is < 0)
             return "Keep-last must be 0 (keep all) or a positive number.";
+
+        // Archives are told apart by name alone, so each job would delete the other's.
+        if (otherJobs?.Any(o => string.Equals(o.Name.Trim(), name, StringComparison.OrdinalIgnoreCase)
+                && SameFolder(o.DestinationPath, job.DestinationPath)) == true)
+            return $"Another backup job named \"{name}\" already saves to this folder. Use a different name or folder.";
         return null;
+    }
+
+    private static bool SameFolder(string a, string b)
+    {
+        try { return RunningServerDetector.SameDirectory(a, b); }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or IOException) { return false; }
     }
 }

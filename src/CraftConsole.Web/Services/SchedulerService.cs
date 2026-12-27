@@ -29,6 +29,7 @@ public sealed class SchedulerService : BackgroundService
     private readonly TimeProvider _time;
 
     private readonly object _lock = new();
+    private readonly SemaphoreSlim _saveGate = new(1, 1);
     private readonly List<ScheduledTask> _tasks = [];
     private readonly Dictionary<Guid, DateTimeOffset> _nextDue = [];
     private string _lastCronMinute = "";
@@ -350,7 +351,10 @@ public sealed class SchedulerService : BackgroundService
 
     private async Task SaveAndPublishAsync()
     {
-        await _store.SaveAsync(Snapshot());
+        // The snapshot is taken inside the gate, so an older list can't be written last.
+        await _saveGate.WaitAsync();
+        try { await _store.SaveAsync(Snapshot()); }
+        finally { _saveGate.Release(); }
         _broker.Publish("tasks", new { Tasks = Snapshot() });
     }
 

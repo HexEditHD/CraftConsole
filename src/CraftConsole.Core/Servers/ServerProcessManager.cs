@@ -26,6 +26,10 @@ public sealed class ServerProcessManager : IMinecraftServer
     private readonly object _gate = new();
 
     private System.Diagnostics.Process? _process;
+
+    // Completed once the exit has been handled. Awaited instead of Process.WaitForExitAsync,
+    // which never returns if a new start disposes the process in the meantime.
+    private TaskCompletionSource _exited = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private ServerStatus _status = ServerStatus.Stopped;
     private int? _exitCode;
     private bool _disposed;
@@ -80,6 +84,7 @@ public sealed class ServerProcessManager : IMinecraftServer
 
             if (_status is ServerStatus.Running or ServerStatus.Starting or ServerStatus.Stopping)
                 return Task.CompletedTask;
+            _status = ServerStatus.Starting;
 
             // The previous run's handle is kept alive past its Exited event so a
             // concurrent StopAsync can still await it; release it now instead.
@@ -88,7 +93,9 @@ public sealed class ServerProcessManager : IMinecraftServer
             _exitCode = null;
         }
 
-        PublishStatus(ServerStatus.Starting);
+        _statusSubject.OnNext(ServerStatus.Starting);
+
+        var exited = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 
         var process = new System.Diagnostics.Process
         {
@@ -97,11 +104,19 @@ public sealed class ServerProcessManager : IMinecraftServer
         };
         process.OutputDataReceived += OnStandardOutput;
         process.ErrorDataReceived += OnStandardError;
-        process.Exited += OnProcessExited;
+        process.Exited += (sender, e) =>
+        {
+            try { OnProcessExited(sender, e); }
+            finally { exited.TrySetResult(); }
+        };
 
         // Assigned before Start so a process that dies immediately still matches
         // the identity check in OnProcessExited.
-        lock (_gate) _process = process;
+        lock (_gate)
+        {
+            _process = process;
+            _exited = exited;
+        }
 
         try
         {
@@ -115,6 +130,7 @@ public sealed class ServerProcessManager : IMinecraftServer
             // Without this the status stayed at Starting forever, wedging the
             // manager: both StartAsync and StopAsync would then early-return.
             lock (_gate) _process = null;
+            exited.TrySetResult();
             process.Dispose();
 
             Emit($"Failed to launch \"{Profile.JavaPath}\": {ex.Message}", ConsoleEntryLevel.Error);
@@ -124,7 +140,8 @@ public sealed class ServerProcessManager : IMinecraftServer
                 $"Could not start the server process using \"{Profile.JavaPath}\": {ex.Message}", ex);
         }
 
-        return Task.CompletedTask;
+        // Asked to stop while it was still launching, before there was anything to tell.
+        return Status == ServerStatus.Stopping ? SendCommandAsync("stop", ct) : Task.CompletedTask;
     }
 
     // ── Stop ──────────────────────────────────────────────────────────────
@@ -132,34 +149,49 @@ public sealed class ServerProcessManager : IMinecraftServer
     public async Task StopAsync(CancellationToken ct = default)
     {
         System.Diagnostics.Process? process;
+        Task exited;
+        bool alreadyStopping;
 
         lock (_gate)
         {
+            alreadyStopping = _status == ServerStatus.Stopping;
+
             // Starting is included deliberately: a server that never reached Running
             // — still generating a world, or halted at the EULA prompt — was
             // previously unstoppable, and the orphaned JVM outlived the panel.
-            if (_status is not (ServerStatus.Running or ServerStatus.Starting))
+            if (!alreadyStopping && _status is not (ServerStatus.Running or ServerStatus.Starting))
                 return;
 
+            // Decided and set together: a crash or "Done" landing in between would otherwise be
+            // overwritten, or overwrite this.
+            _status = ServerStatus.Stopping;
             process = _process;
+            exited = _exited.Task;
         }
 
-        PublishStatus(ServerStatus.Stopping);
+        // Someone else asked first. Wait with them: a caller that goes on to restart, or to
+        // close the panel, must not do so while the world is still being saved.
+        if (alreadyStopping)
+        {
+            if (process is not null)
+                await WaitForExitAsync(exited, _stopTimeout + KillGracePeriod, ct);
+            return;
+        }
+
+        _statusSubject.OnNext(ServerStatus.Stopping);
 
         if (process is null) return;
-        try { if (process.HasExited) return; }
-        catch { return; }
 
         await SendCommandAsync("stop", ct);
 
-        if (await WaitForExitAsync(process, _stopTimeout, ct))
+        if (await WaitForExitAsync(exited, _stopTimeout, ct))
             return;
 
         Emit($"Server did not exit within {_stopTimeout.TotalSeconds:0}s — terminating the process.",
             ConsoleEntryLevel.Warn);
 
         KillTree(process);
-        await WaitForExitAsync(process, KillGracePeriod, ct);
+        await WaitForExitAsync(exited, KillGracePeriod, ct);
     }
 
     public Task<string?> SendCommandAsync(string command, CancellationToken ct = default)
@@ -216,11 +248,15 @@ public sealed class ServerProcessManager : IMinecraftServer
     {
         _consoleSubject.OnNext(entry);
 
-        bool promote;
-        lock (_gate) promote = _status == ServerStatus.Starting;
+        if (Status != ServerStatus.Starting || ServerEventParser.TryParse(entry) is not ServerReadyEvent) return;
 
-        if (promote && ServerEventParser.TryParse(entry) is ServerReadyEvent)
-            PublishStatus(ServerStatus.Running);
+        lock (_gate)
+        {
+            // Again, now that it can't change: a stop may have come in since.
+            if (_status != ServerStatus.Starting) return;
+            _status = ServerStatus.Running;
+        }
+        _statusSubject.OnNext(ServerStatus.Running);
     }
 
     private void OnProcessExited(object? sender, EventArgs e)
@@ -239,10 +275,10 @@ public sealed class ServerProcessManager : IMinecraftServer
 
             _exitCode = code;
             next = _status == ServerStatus.Stopping ? ServerStatus.Stopped : ServerStatus.Crashed;
+            _status = next;
         }
 
-        // The Process object is intentionally not disposed here. Doing so raced a
-        // concurrent StopAsync still awaiting WaitForExitAsync on it; the next
+        // The Process object is not disposed here, inside its own event; the next
         // StartAsync (or DisposeAsync) releases it instead.
 
         if (next == ServerStatus.Crashed)
@@ -250,7 +286,7 @@ public sealed class ServerProcessManager : IMinecraftServer
         else if (code is not (null or 0))
             Emit($"Server process exited with code {code}.", ConsoleEntryLevel.Warn);
 
-        PublishStatus(next);
+        _statusSubject.OnNext(next);
     }
 
     private static string Describe(int? code) => code?.ToString() ?? "unknown";
@@ -277,25 +313,14 @@ public sealed class ServerProcessManager : IMinecraftServer
     }
 
     /// <returns>true if the process exited within the timeout.</returns>
-    private static async Task<bool> WaitForExitAsync(
-        System.Diagnostics.Process process, TimeSpan timeout, CancellationToken ct)
+    private static async Task<bool> WaitForExitAsync(Task exited, TimeSpan timeout, CancellationToken ct)
     {
-        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        timeoutCts.CancelAfter(timeout);
-
         try
         {
-            await process.WaitForExitAsync(timeoutCts.Token);
+            await exited.WaitAsync(timeout, ct);
             return true;
         }
-        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
-        {
-            return false; // our timeout, not the caller's cancellation
-        }
-        catch (Exception ex) when (ex is InvalidOperationException or ObjectDisposedException)
-        {
-            return true; // handle gone — nothing left to wait for
-        }
+        catch (TimeoutException) { return false; }
     }
 
     private void KillTree(System.Diagnostics.Process process)

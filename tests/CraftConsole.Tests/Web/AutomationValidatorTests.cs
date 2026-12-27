@@ -121,4 +121,18 @@ public class AutomationValidatorTests
         var task = Task(TriggerType.Interval, "60", TaskActionType.RestartServer, value);
         Assert.Equal(ok, AutomationValidator.ValidateTask(task, []) is null);
     }
+
+    [Fact]
+    public void Two_backup_jobs_cannot_share_a_name_and_a_folder()
+    {
+        static BackupJob Job(string name, string folder)
+            => new() { Name = name, SourcePaths = ["/srv/world"], DestinationPath = folder };
+        var existing = Job("World", Path.Combine(Path.GetTempPath(), "bk"));
+
+        Assert.NotNull(AutomationValidator.ValidateBackupJob(
+            Job("world", Path.Combine(Path.GetTempPath(), "bk") + Path.DirectorySeparatorChar), [existing]));
+        Assert.Null(AutomationValidator.ValidateBackupJob(Job("Other", existing.DestinationPath), [existing]));
+        Assert.Null(AutomationValidator.ValidateBackupJob(
+            Job("World", Path.Combine(Path.GetTempPath(), "elsewhere")), [existing]));
+    }
 }

@@ -5,6 +5,7 @@ import { on } from '../bus.js';
 import { state, hydrateServerList, switchServer } from '../store.js';
 import { joinPath } from '../platform.js';
 import { openPathPicker, withBrowse } from '../components/path-picker.js';
+import { startServer } from '../components/server-controls.js';
 import { changeServerPort } from '../components/port-editor.js';
 
 export default {
@@ -283,9 +284,7 @@ export default {
 
     async function start(id) {
       try {
-        await api.post('/api/server/start', { profileId: id });
-        toast('Server starting…');
-        location.hash = '#/console';
+        await startServer({ profileId: id });
       } catch (err) { toast(err.message, 'err'); }
     }
 

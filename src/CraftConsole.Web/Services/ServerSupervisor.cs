@@ -57,6 +57,12 @@ public sealed partial class ServerSupervisor : IAsyncDisposable
     private IDisposable? _statusSub;
 
     private string _serverVersion = "";
+
+    /// <summary>What the running server logged, or else what its profile says.</summary>
+    internal string MinecraftVersion
+    {
+        get { lock (_lock) return _serverVersion.Length > 0 ? _serverVersion : ActiveProfile?.MinecraftVersion ?? ""; }
+    }
     private int _maxPlayers = 20;
     private DateTimeOffset? _startedAt;
     private bool _eulaRequired;
@@ -120,8 +126,11 @@ public sealed partial class ServerSupervisor : IAsyncDisposable
 
     public ServerSupervisor(
         Guid serverId, EventBroker broker, SettingsHolder settings, HttpClient http, ILogger<ServerSupervisor> log,
-        RconSecretStore secrets, Func<ServerProfile, RunningServer?>? findRunning = null)
+        RconSecretStore secrets, Func<ServerProfile, RunningServer?>? findRunning = null,
+        FolderReservations? folders = null, UnfinishedRestores? unfinishedRestores = null)
     {
+        _unfinishedRestores = unfinishedRestores;
+        _folders = folders ?? new FolderReservations();
         _findRunning = findRunning;
         ServerId = serverId;
         _broker = broker;
@@ -133,28 +142,52 @@ public sealed partial class ServerSupervisor : IAsyncDisposable
 
     // ── Lifecycle ─────────────────────────────────────────────────────────
 
-    public Task StartAsync(ServerProfile profile, CancellationToken ct = default)
+    private volatile bool _closed;
+    private readonly FolderReservations _folders;
+    private readonly UnfinishedRestores? _unfinishedRestores;
+
+    /// <param name="acceptUnfinishedRestore">Start even though a restore into the folder never finished.</param>
+    public Task StartAsync(
+        ServerProfile profile, CancellationToken ct = default, bool acceptUnfinishedRestore = false)
     {
         // A manual start supersedes any auto-restart still waiting out its backoff.
         CancelPendingRestart();
-        return StartCoreAsync(profile, ct);
+        return StartCoreAsync(profile, ct, acceptUnfinishedRestore);
     }
 
     // The auto-restart calls this directly: StartAsync would cancel the very
     // restart that is invoking it.
-    private async Task StartCoreAsync(ServerProfile profile, CancellationToken ct)
+    private async Task StartCoreAsync(
+        ServerProfile profile, CancellationToken ct, bool acceptUnfinishedRestore = false)
     {
         await _startGate.WaitAsync(ct);
         try
         {
+            // Without this a restart caught in its pause between stopping and starting would
+            // launch a server after the panel stopped them all, leaving it with no owner.
+            if (_closed)
+                throw new InvalidOperationException("The panel is shutting down or this server was removed.");
             if (Status is ServerStatus.Running or ServerStatus.Starting)
                 throw new InvalidOperationException("The server is already running.");
+            // Its process still holds the world until it has finished saving.
+            if (Status is ServerStatus.Stopping)
+                throw new InvalidOperationException("The server is still stopping. Start it again once it has stopped.");
 
-            await DisposeServerAsync();
+            // Held until the status says Starting, which is what a restore checks from then on.
+            using var folder = LocalFolderOf(profile) is { } path ? _folders.Reserve(FolderUse.Start, path) : null;
 
             // Already running in this folder, left over from an earlier panel or started by
             // hand: take it on. A second copy would only fail on the world lock.
             var running = profile.Mode == ConnectionMode.Managed ? _findRunning?.Invoke(profile) : null;
+
+            // One already running is still connected to: that is how it gets stopped.
+            if (running is null && LocalFolderOf(profile) is { } worldFolder)
+            {
+                if (acceptUnfinishedRestore) _unfinishedRestores?.Accept(worldFolder);
+                else _unfinishedRestores?.ThrowIfUnfinished(worldFolder);
+            }
+
+            await DisposeServerAsync();
             _reachedRunning = false;
 
             lock (_lock)
@@ -276,8 +309,66 @@ public sealed partial class ServerSupervisor : IAsyncDisposable
                       "the panel doesn't own the process, only the server itself can bring it back.");
 
         await StopAsync(ct);
-        await Task.Delay(TimeSpan.FromSeconds(3), ct);
-        await StartAsync(profile, ct);
+
+        // Registered like an auto-restart, so a stop or start in the meantime calls it off.
+        var pending = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        lock (_restartLock)
+        {
+            _restartCts?.Cancel();
+            _restartCts?.Dispose();
+            _restartCts = pending;
+        }
+        try { await StartLaterAsync(profile, TimeSpan.FromSeconds(3), pending); }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            throw new InvalidOperationException("The restart was called off by a later start or stop.");
+        }
+    }
+
+    private static string? LocalFolderOf(ServerProfile profile)
+        => profile.Mode == ConnectionMode.Managed ? ServerRegistry.FolderOf(profile) : null;
+
+    /// <summary>
+    /// Starts after a pause, and after any restore into the folder: nobody is there to try
+    /// again. Waits outside the start gate, so a manual start, a stop or the panel closing
+    /// isn't held up. <paramref name="pending"/> is the current <see cref="_restartCts"/>.
+    /// </summary>
+    private async Task StartLaterAsync(ServerProfile profile, TimeSpan delay, CancellationTokenSource pending)
+    {
+        // Read up front: whoever cancels also disposes the source.
+        var token = pending.Token;
+        try
+        {
+            await Task.Delay(delay, token);
+            while (true)
+            {
+                if (LocalFolderOf(profile) is { } folder && _folders.IsBeingRestored(folder))
+                {
+                    const string notice = "A backup is being restored into this folder — starting once it has finished";
+                    AppendEntry(new ConsoleEntry(DateTimeOffset.Now, Raw: notice, Message: notice, Level: ConsoleEntryLevel.Warn));
+                    await _folders.WaitForRestoreAsync(folder, token);
+                }
+
+                lock (_restartLock)
+                    if (!ReferenceEquals(_restartCts, pending)) throw new OperationCanceledException();
+
+                try
+                {
+                    await StartCoreAsync(profile, CancellationToken.None);
+                    return;
+                }
+                catch (FolderBusyException) { /* another restore got in first */ }
+            }
+        }
+        finally
+        {
+            lock (_restartLock)
+                if (ReferenceEquals(_restartCts, pending))
+                {
+                    _restartCts = null;
+                    pending.Dispose();
+                }
+        }
     }
 
     /// <summary>
@@ -310,7 +401,7 @@ public sealed partial class ServerSupervisor : IAsyncDisposable
 
     public async Task SendCommandAsync(string command, CancellationToken ct = default)
     {
-        var cmd = command.Trim();
+        var cmd = command?.Trim() ?? ""; // a request body can leave it out
         if (cmd.Length == 0) return;
 
         // A line break here would let one call write two lines to the child's
@@ -636,6 +727,8 @@ public sealed partial class ServerSupervisor : IAsyncDisposable
         {
             _startedAt = (_server as AttachedMinecraftServer)?.StartedAt ?? DateTimeOffset.UtcNow;
             _reachedRunning = true;
+            // It would have exited by now if it needed one; versions before 1.7.10 don't.
+            lock (_lock) _eulaRequired = false;
         }
 
         if (status is ServerStatus.Stopped or ServerStatus.Crashed)
@@ -713,27 +806,13 @@ public sealed partial class ServerSupervisor : IAsyncDisposable
 
     private async Task RunAutoRestartAsync(ServerProfile profile, TimeSpan delay, CancellationTokenSource cts)
     {
-        // Token read up front: a concurrent cancel disposes the source.
-        var token = cts.Token;
-        try
-        {
-            await Task.Delay(delay, token);
-
-            // Drop our own CTS before starting so the start path can't see (and
-            // cancel) the restart that is performing it.
-            lock (_restartLock)
-            {
-                if (!ReferenceEquals(_restartCts, cts)) return;
-                _restartCts = null;
-            }
-            cts.Dispose();
-
-            await StartCoreAsync(profile, CancellationToken.None);
-        }
+        try { await StartLaterAsync(profile, delay, cts); }
         catch (OperationCanceledException) { /* superseded by a manual start/stop */ }
         catch (Exception ex)
         {
             _log.LogWarning(ex, "Auto-restart failed to start the server");
+            var failed = $"Auto-restart failed: {ex.Message}";
+            AppendEntry(new ConsoleEntry(DateTimeOffset.Now, Raw: failed, Message: failed, Level: ConsoleEntryLevel.Error));
         }
     }
 
@@ -859,9 +938,30 @@ public sealed partial class ServerSupervisor : IAsyncDisposable
         }
     }
 
+    /// <summary>Whether a server on this machine is up, starting or still saving in this folder.</summary>
+    internal bool IsLiveIn(string folder)
+        => Status is not (ServerStatus.Stopped or ServerStatus.Crashed)
+            && ActiveProfile is { Mode: ConnectionMode.Managed } profile
+            && ServerRegistry.FolderOf(profile) is { } own
+            && RunningServerDetector.SameDirectory(own, folder);
+
+    /// <summary>Refuses every later start, including a restart already under way.</summary>
+    internal void Close() => _closed = true;
+
     public async ValueTask DisposeAsync()
     {
+        Close();
         CancelPendingRestart();
+
+        // A start that got in first finishes launching, so there is a process here to stop.
+        // Bounded because one connecting to an unreachable RCON host can take a while.
+        var entered = await _startGate.WaitAsync(TimeSpan.FromSeconds(10));
+        try { await StopAndDisposeServerAsync(); }
+        finally { if (entered) _startGate.Release(); }
+    }
+
+    private async Task StopAndDisposeServerAsync()
+    {
         // Only a managed process this panel launched is the panel's to shut down. Auto-stopping here
         // would be wrong for RCON — it would shut down someone else's running
         // server as a side effect of the panel itself closing, or of the operator
@@ -869,7 +969,7 @@ public sealed partial class ServerSupervisor : IAsyncDisposable
         // DisposeServerAsync below for that too).
         // An attached one is left running too: it outlived one panel already.
         if (ActiveProfile?.Mode == ConnectionMode.Managed && !IsAttached
-            && Status is ServerStatus.Running or ServerStatus.Starting)
+            && Status is ServerStatus.Running or ServerStatus.Starting or ServerStatus.Stopping)
         {
             try { await StopAsync(); }
             catch { /* best-effort graceful stop on shutdown */ }
