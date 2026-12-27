@@ -127,8 +127,9 @@ public sealed partial class ServerSupervisor : IAsyncDisposable
     public ServerSupervisor(
         Guid serverId, EventBroker broker, SettingsHolder settings, HttpClient http, ILogger<ServerSupervisor> log,
         RconSecretStore secrets, Func<ServerProfile, RunningServer?>? findRunning = null,
-        FolderReservations? folders = null)
+        FolderReservations? folders = null, UnfinishedRestores? unfinishedRestores = null)
     {
+        _unfinishedRestores = unfinishedRestores;
         _folders = folders ?? new FolderReservations();
         _findRunning = findRunning;
         ServerId = serverId;
@@ -143,17 +144,21 @@ public sealed partial class ServerSupervisor : IAsyncDisposable
 
     private volatile bool _closed;
     private readonly FolderReservations _folders;
+    private readonly UnfinishedRestores? _unfinishedRestores;
 
-    public Task StartAsync(ServerProfile profile, CancellationToken ct = default)
+    /// <param name="acceptUnfinishedRestore">Start even though a restore into the folder never finished.</param>
+    public Task StartAsync(
+        ServerProfile profile, CancellationToken ct = default, bool acceptUnfinishedRestore = false)
     {
         // A manual start supersedes any auto-restart still waiting out its backoff.
         CancelPendingRestart();
-        return StartCoreAsync(profile, ct);
+        return StartCoreAsync(profile, ct, acceptUnfinishedRestore);
     }
 
     // The auto-restart calls this directly: StartAsync would cancel the very
     // restart that is invoking it.
-    private async Task StartCoreAsync(ServerProfile profile, CancellationToken ct)
+    private async Task StartCoreAsync(
+        ServerProfile profile, CancellationToken ct, bool acceptUnfinishedRestore = false)
     {
         await _startGate.WaitAsync(ct);
         try
@@ -171,11 +176,18 @@ public sealed partial class ServerSupervisor : IAsyncDisposable
             // Held until the status says Starting, which is what a restore checks from then on.
             using var folder = LocalFolderOf(profile) is { } path ? _folders.Reserve(FolderUse.Start, path) : null;
 
-            await DisposeServerAsync();
-
             // Already running in this folder, left over from an earlier panel or started by
             // hand: take it on. A second copy would only fail on the world lock.
             var running = profile.Mode == ConnectionMode.Managed ? _findRunning?.Invoke(profile) : null;
+
+            // One already running is still connected to: that is how it gets stopped.
+            if (running is null && LocalFolderOf(profile) is { } worldFolder)
+            {
+                if (acceptUnfinishedRestore) _unfinishedRestores?.Accept(worldFolder);
+                else _unfinishedRestores?.ThrowIfUnfinished(worldFolder);
+            }
+
+            await DisposeServerAsync();
             _reachedRunning = false;
 
             lock (_lock)
@@ -799,6 +811,8 @@ public sealed partial class ServerSupervisor : IAsyncDisposable
         catch (Exception ex)
         {
             _log.LogWarning(ex, "Auto-restart failed to start the server");
+            var failed = $"Auto-restart failed: {ex.Message}";
+            AppendEntry(new ConsoleEntry(DateTimeOffset.Now, Raw: failed, Message: failed, Level: ConsoleEntryLevel.Error));
         }
     }
 

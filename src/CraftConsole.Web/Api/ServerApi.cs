@@ -9,7 +9,7 @@ namespace CraftConsole.Web.Api;
 public static class ServerApi
 {
     public record CommandRequest(string Command);
-    public record StartRequest(Guid? ProfileId);
+    public record StartRequest(Guid? ProfileId, bool AcceptUnfinishedRestore = false);
     public record SetPortRequest(int Port);
 
     /// <summary>
@@ -193,15 +193,19 @@ public static class ServerApi
         }).RequireRole(Role.Operator);
 
         // ── Lifecycle ─────────────────────────────────────────────────────
-        app.MapPost("/api/servers/{id:guid}/start", async (Guid id, ProfilesService profiles, ServerRegistry registry) =>
+        app.MapPost("/api/servers/{id:guid}/start", async (Guid id, bool? acceptUnfinishedRestore, ProfilesService profiles, ServerRegistry registry) =>
         {
             if (await profiles.GetAsync(id) is not { } profile) return Results.NotFound();
 
             var sup = registry.GetOrCreate(id);
             try
             {
-                await sup.StartAsync(profile);
+                await sup.StartAsync(profile, acceptUnfinishedRestore: acceptUnfinishedRestore ?? false);
                 return Results.Ok(sup.StatusSnapshot());
+            }
+            catch (UnfinishedRestoreException ex)
+            {
+                return Results.Conflict(new { ex.Message, Code = "unfinished-restore" });
             }
             catch (InvalidOperationException ex)
             {
@@ -227,8 +231,12 @@ public static class ServerApi
             var sup = registry.GetOrCreate(profile.Id);
             try
             {
-                await sup.StartAsync(profile);
+                await sup.StartAsync(profile, acceptUnfinishedRestore: req?.AcceptUnfinishedRestore ?? false);
                 return Results.Ok(sup.StatusSnapshot());
+            }
+            catch (UnfinishedRestoreException ex)
+            {
+                return Results.Conflict(new { ex.Message, Code = "unfinished-restore" });
             }
             catch (InvalidOperationException ex)
             {

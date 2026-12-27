@@ -17,6 +17,10 @@ public sealed partial class BackupService
 
     private readonly ServerRegistry? _registry;
     private readonly FolderReservations _folders;
+    private readonly UnfinishedRestores _unfinished;
+
+    /// <summary>How often a restore looks for a server started behind its back.</summary>
+    internal TimeSpan RunningCheckInterval { get; set; } = TimeSpan.FromSeconds(1);
 
     private readonly object _lock = new();
     private List<BackupJob>? _jobs;
@@ -39,6 +43,7 @@ public sealed partial class BackupService
         _log = log;
         _registry = registry;
         _folders = registry?.Folders ?? new FolderReservations();
+        _unfinished = registry?.UnfinishedRestores ?? new UnfinishedRestores(settings.AppDataPath);
         _store = new JsonFileStore<List<BackupJob>>(settings.AppDataPath, "backups.json");
     }
 
@@ -113,8 +118,10 @@ public sealed partial class BackupService
             throw new BackupDisabledException($"“{job.Name}” is disabled — enable it before running.");
 
         // Not while one is being restored: it would save a world that is half one thing and half another.
-        using var folders = _folders.Reserve(
-            FolderUse.Backup, [.. job.SourcePaths.Where(p => !string.IsNullOrWhiteSpace(p) && !p.Contains('\0'))]);
+        List<string> sources = [.. job.SourcePaths.Where(p => !string.IsNullOrWhiteSpace(p) && !p.Contains('\0'))];
+        using var folders = _folders.Reserve(FolderUse.Backup, sources);
+        // Nor after one that broke off, where "keep last" could also push out the good archive.
+        sources.ForEach(_unfinished.ThrowIfUnfinished);
 
         lock (_lock)
         {
@@ -313,16 +320,42 @@ public sealed partial class BackupService
         if (string.IsNullOrWhiteSpace(targetDirectory))
             throw new InvalidOperationException("A target directory is required.");
 
+        List<string> written;
+        try { written = FoldersWritten(archivePath, targetDirectory); }
+        catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException)
+        {
+            throw new InvalidOperationException($"Archive \"{archiveFileName}\" can't be read: {ex.Message}", ex);
+        }
+
         // Reserved first and checked second; a start does the same, so they can't miss each other.
-        using var folder = _folders.Reserve(FolderUse.Restore, targetDirectory);
-        if (_registry?.RunningServerUsing(targetDirectory) is { } running)
+        using var folder = _folders.Reserve(FolderUse.Restore, written);
+        if (RunningServerIn(written) is { } running)
             throw new InvalidOperationException(
                 $"Stop \"{running}\" before restoring here — restoring over a running world would corrupt it.");
 
         _broker.Publish("backup-restore", new { job.Id, job.Name, Phase = "running", Archive = archiveFileName });
+        var begun = false;
+        var sinceCheck = System.Diagnostics.Stopwatch.StartNew();
         try
         {
-            await Task.Run(() => ExtractArchive(archivePath, targetDirectory));
+            await Task.Run(() =>
+            {
+                ExtractArchive(archivePath, targetDirectory, beforeFile: () =>
+                {
+                    if (!begun)
+                    {
+                        _unfinished.Begin(job.Name, archiveFileName, written);
+                        begun = true;
+                    }
+                    else if (sinceCheck.Elapsed >= RunningCheckInterval)
+                    {
+                        ThrowIfServerStarted(written);
+                        sinceCheck.Restart();
+                    }
+                });
+                ThrowIfServerStarted(written);
+            });
+            _unfinished.Complete(written);
             _broker.Publish("backup-restore",
                 new { job.Id, job.Name, Phase = "done", Archive = archiveFileName, Target = targetDirectory });
         }
@@ -332,10 +365,36 @@ public sealed partial class BackupService
             var message = PathPermissions.IsPermissionDenied(ex)
                 ? PathPermissions.Explain(targetDirectory, PlatformPaths.DefaultServerRoot())
                 : $"Restore failed: {ex.Message}";
+            if (begun) message += " Only part of the backup was restored, so restore it again before starting the server.";
             _broker.Publish("backup-restore",
                 new { job.Id, job.Name, Phase = "error", Archive = archiveFileName, Message = message });
             throw new InvalidOperationException(message, ex);
         }
+    }
+
+    /// <summary>
+    /// What the archive writes to: "world" in the target rather than the target itself, which
+    /// can be a folder that holds other servers too.
+    /// </summary>
+    private static List<string> FoldersWritten(string archivePath, string targetDirectory)
+    {
+        using var archive = ZipFile.OpenRead(archivePath);
+        return [.. archive.Entries
+            .Select(e => e.FullName.Split('/', '\\')[0])
+            .Distinct()
+            .Select(name => Path.Combine(targetDirectory, name))
+            .DefaultIfEmpty(targetDirectory)];
+    }
+
+    private string? RunningServerIn(IEnumerable<string> folders)
+        => _registry is null ? null : folders.Select(_registry.RunningServerUsing).FirstOrDefault(name => name is not null);
+
+    /// <summary>The reservation keeps the panel's own servers out, but not one started by hand.</summary>
+    private void ThrowIfServerStarted(IEnumerable<string> folders)
+    {
+        if (RunningServerIn(folders) is { } name)
+            throw new InvalidOperationException(
+                $"\"{name}\" was started outside the panel while its files were being replaced, which damages the world. Stop it first.");
     }
 
     /// <summary>
@@ -344,7 +403,7 @@ public sealed partial class BackupService
     /// ExtractToDirectory guards this in modern .NET, but the check is done
     /// here too because this method writes wherever the operator points it.
     /// </summary>
-    internal static void ExtractArchive(string archivePath, string targetDirectory)
+    internal static void ExtractArchive(string archivePath, string targetDirectory, Action? beforeFile = null)
     {
         Directory.CreateDirectory(targetDirectory);
         var targetRoot = Path.GetFullPath(targetDirectory);
@@ -364,6 +423,7 @@ public sealed partial class BackupService
                 throw new InvalidOperationException(
                     $"Archive entry \"{entry.FullName}\" would be written outside the target directory.");
 
+            beforeFile?.Invoke();
             Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
             entry.ExtractToFile(destination, overwrite: true);
         }

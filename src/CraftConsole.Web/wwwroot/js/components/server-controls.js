@@ -14,6 +14,22 @@ export async function restartServer() {
   } catch (err) { toast(err.message, 'err'); }
 }
 
+/** Starts a server, the active one by default. Resolves false if the user decided against it. */
+export async function startServer(body = {}) {
+  try {
+    await api.post('/api/server/start', body);
+  } catch (err) {
+    if (err.code !== 'unfinished-restore') throw err;
+    if (!await confirmDialog('Unfinished restore',
+      `${err.message} If you start anyway, the panel will treat this world as good and won’t ask again.`,
+      { danger: true, okLabel: 'Start anyway' })) return false;
+    await api.post('/api/server/start', { ...body, acceptUnfinishedRestore: true });
+  }
+  toast('Server starting…');
+  location.hash = '#/console';
+  return true;
+}
+
 export function createServerControls() {
   const toggleIcon = h('span', {});
   const toggleLabel = h('span', {}, 'Start');
@@ -31,9 +47,7 @@ export function createServerControls() {
   async function start() {
     toggleBtn.disabled = true;
     try {
-      await api.post('/api/server/start', {});
-      toast('Server starting…');
-      location.hash = '#/console';
+      if (!await startServer()) sync();
     } catch (err) {
       toast(err.message, 'err');
       sync();
