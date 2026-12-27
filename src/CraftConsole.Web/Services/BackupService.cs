@@ -16,6 +16,7 @@ public sealed partial class BackupService
     private readonly JsonFileStore<List<BackupJob>> _store;
 
     private readonly ServerRegistry? _registry;
+    private readonly FolderReservations _folders;
 
     private readonly object _lock = new();
     private List<BackupJob>? _jobs;
@@ -37,6 +38,7 @@ public sealed partial class BackupService
         _broker = broker;
         _log = log;
         _registry = registry;
+        _folders = registry?.Folders ?? new FolderReservations();
         _store = new JsonFileStore<List<BackupJob>>(settings.AppDataPath, "backups.json");
     }
 
@@ -109,6 +111,10 @@ public sealed partial class BackupService
         if (job is null) return false;
         if (!job.IsEnabled)
             throw new BackupDisabledException($"“{job.Name}” is disabled — enable it before running.");
+
+        // Not while one is being restored: it would save a world that is half one thing and half another.
+        using var folders = _folders.Reserve(
+            FolderUse.Backup, [.. job.SourcePaths.Where(p => !string.IsNullOrWhiteSpace(p) && !p.Contains('\0'))]);
 
         lock (_lock)
         {
@@ -306,6 +312,12 @@ public sealed partial class BackupService
 
         if (string.IsNullOrWhiteSpace(targetDirectory))
             throw new InvalidOperationException("A target directory is required.");
+
+        // Reserved first and checked second; a start does the same, so they can't miss each other.
+        using var folder = _folders.Reserve(FolderUse.Restore, targetDirectory);
+        if (_registry?.RunningServerUsing(targetDirectory) is { } running)
+            throw new InvalidOperationException(
+                $"Stop \"{running}\" before restoring here — restoring over a running world would corrupt it.");
 
         _broker.Publish("backup-restore", new { job.Id, job.Name, Phase = "running", Archive = archiveFileName });
         try

@@ -43,7 +43,7 @@ public static class AutomationApi
             {
                 return Results.BadRequest(new { ex.Message });
             }
-            catch (BackupService.BackupAlreadyRunningException ex)
+            catch (Exception ex) when (ex is BackupService.BackupAlreadyRunningException or FolderBusyException)
             {
                 return Results.Conflict(new { ex.Message });
             }
@@ -67,13 +67,6 @@ public static class AutomationApi
             // and be silently overwritten by the next autosave.
             if (req.TargetDirectory?.Contains('\0') == true)
                 return Results.BadRequest(new { Message = "That folder name isn't valid." });
-
-            if (!string.IsNullOrWhiteSpace(req.TargetDirectory)
-                && registry.RunningServerUsing(req.TargetDirectory) is { } running)
-                return Results.BadRequest(new
-                {
-                    Message = $"Stop \"{running}\" before restoring here — restoring over a running world would corrupt it."
-                });
 
             // An RCON server's folder isn't known, so go by the server the job belongs to.
             var job = (await backups.SnapshotAsync()).FirstOrDefault(j => j.Id == id);
