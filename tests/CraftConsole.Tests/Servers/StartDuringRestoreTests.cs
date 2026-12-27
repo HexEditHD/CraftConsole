@@ -166,6 +166,99 @@ public class StartDuringRestoreTests : IAsyncLifetime
         Assert.Null(_server.ProcessId);
     }
 
+    // ── Restores that broke off ───────────────────────────────────────────
+
+    /// <summary>A target the last file can't be written to: a folder is in its place.</summary>
+    private async Task<(BackupJob Job, string Archive)> BreakOffARestoreAsync()
+    {
+        for (var i = 0; i < 3; i++) await File.WriteAllTextAsync(Path.Combine(World, $"r.{i}.0.mca"), "backup");
+        var job = await _backups.AddAsync(new BackupJob
+        {
+            Name = "b", SourcePaths = [World], DestinationPath = Path.Combine(_root, "bk"),
+        });
+        await _backups.RunAsync(job.Id);
+        var archive = Assert.Single((await _backups.ListArchivesAsync(job.Id))!).FileName;
+
+        string last;
+        using (var zip = ZipFile.OpenRead(Path.Combine(_root, "bk", archive))) last = zip.Entries[^1].Name;
+        File.Delete(Path.Combine(World, last));
+        Directory.CreateDirectory(Path.Combine(World, last));
+
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(
+            () => _backups.RestoreAsync(job.Id, archive, _profile.WorkingDirectory));
+        Assert.Contains("Only part of the backup was restored", ex.Message);
+        Directory.Delete(Path.Combine(World, last));
+        return (job, archive);
+    }
+
+    [Fact]
+    public async Task After_a_restore_breaks_off_the_server_and_backups_wait_for_a_complete_one()
+    {
+        var (job, archive) = await BreakOffARestoreAsync();
+
+        var ex = await Assert.ThrowsAsync<UnfinishedRestoreException>(() => _server.StartAsync(_profile));
+        Assert.Contains("didn't finish", ex.Message);
+        await Assert.ThrowsAsync<UnfinishedRestoreException>(() => _backups.RunAsync(job.Id));
+
+        // Still known after the panel has been closed and opened again.
+        Assert.NotNull(new UnfinishedRestores(Path.Combine(_root, "data")).Find(_profile.WorkingDirectory));
+
+        await _backups.RestoreAsync(job.Id, archive, _profile.WorkingDirectory);
+        await _server.StartAsync(_profile);
+        await UntilAsync(() => _server.Status == ServerStatus.Running);
+        Assert.Null(new UnfinishedRestores(Path.Combine(_root, "data")).Find(_profile.WorkingDirectory));
+    }
+
+    [Fact]
+    public async Task The_user_can_start_on_an_unfinished_restore_anyway()
+    {
+        await BreakOffARestoreAsync();
+
+        await _server.StartAsync(_profile, acceptUnfinishedRestore: true);
+        await UntilAsync(() => _server.Status == ServerStatus.Running);
+        await _server.StopAsync();
+
+        await _server.StartAsync(_profile); // not asked again
+    }
+
+    [Fact]
+    public async Task An_auto_restart_does_not_start_on_an_unfinished_restore()
+    {
+        _profile.AutoRestartOnCrash = true;
+        await _server.StartAsync(_profile);
+        await UntilAsync(() => _server.Status == ServerStatus.Running);
+        _registry.UnfinishedRestores.Begin("b", "b.zip", [World]);
+
+        await _server.SendCommandAsync("crash");
+
+        await UntilAsync(() => _server.ConsoleSnapshot().Any(e => e.Message.Contains("Auto-restart failed")));
+        Assert.Equal(ServerStatus.Crashed, _server.Status);
+    }
+
+    [Fact]
+    public async Task Restoring_a_whole_server_folder_leaves_the_servers_beside_it_alone()
+    {
+        await File.WriteAllTextAsync(Path.Combine(World, "level.dat"), "A");
+        var job = await _backups.AddAsync(new BackupJob
+        {
+            Name = "whole", SourcePaths = [_profile.WorkingDirectory], DestinationPath = Path.Combine(_root, "bk"),
+        });
+        await _backups.RunAsync(job.Id);
+        var archive = Assert.Single((await _backups.ListArchivesAsync(job.Id))!).FileName;
+        var neighbour = FakeServer.Profile(Path.Combine(_root, "neighbour"));
+        Directory.CreateDirectory(neighbour.WorkingDirectory);
+        var running = _registry.GetOrCreate(neighbour.Id);
+        await running.StartAsync(neighbour);
+        await UntilAsync(() => running.Status == ServerStatus.Running);
+
+        // The archive holds "server/…", so it goes back into the folder around it.
+        await _backups.RestoreAsync(job.Id, archive, _root);
+
+        Assert.Equal(ServerStatus.Running, running.Status);
+        await _server.StartAsync(_profile);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => _backups.RestoreAsync(job.Id, archive, _root));
+    }
+
     [Fact]
     public void Only_a_restore_needs_the_folder_to_itself()
     {

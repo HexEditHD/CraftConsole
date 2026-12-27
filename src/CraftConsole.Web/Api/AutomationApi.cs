@@ -43,7 +43,8 @@ public static class AutomationApi
             {
                 return Results.BadRequest(new { ex.Message });
             }
-            catch (Exception ex) when (ex is BackupService.BackupAlreadyRunningException or FolderBusyException)
+            catch (Exception ex) when (ex is BackupService.BackupAlreadyRunningException
+                or FolderBusyException or UnfinishedRestoreException)
             {
                 return Results.Conflict(new { ex.Message });
             }

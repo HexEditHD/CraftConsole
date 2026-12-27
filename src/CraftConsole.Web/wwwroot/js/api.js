@@ -9,11 +9,13 @@ async function handleResponse(res) {
 
   if (!res.ok) {
     let message = `${res.status} ${res.statusText}`;
+    let code;
     try {
       const data = await res.json();
       if (data?.message) message = data.message;
+      code = data?.code;
     } catch { /* non-JSON error body */ }
-    throw Object.assign(new Error(message), { status: res.status });
+    throw Object.assign(new Error(message), { status: res.status, code });
   }
 
   if (res.status === 204 || res.status === 202) return null;
