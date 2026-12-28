@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using CraftConsole.Web.Services;
 using Xunit;
+using Xunit.Abstractions;
 
 namespace CraftConsole.Tests.Servers;
 
@@ -16,7 +17,7 @@ public sealed class RealServerFactAttribute : FactAttribute
 }
 
 /// <summary>That our lock and Minecraft's are the same lock, which a fake server can't show.</summary>
-public class RealServerLockTests
+public class RealServerLockTests(ITestOutputHelper output)
 {
     [RealServerFact]
     public async Task A_real_server_and_a_restore_keep_each_other_out()
@@ -33,7 +34,7 @@ public class RealServerLockTests
             {
                 try
                 {
-                    Assert.True(await SaysAsync(running, "Done ("), "The server did not start");
+                    Assert.True(await OpensWorldAsync(running), "The server did not start");
                     using var locks = new WorldLocks();
                     Assert.Throws<InvalidOperationException>(() => locks.Take(world));
                     await running.StandardInput.WriteLineAsync("stop");
@@ -46,7 +47,11 @@ public class RealServerLockTests
             {
                 locks.Take(world);
                 using var keptOut = Start(folder);
-                try { Assert.True(await SaysAsync(keptOut, "already locked"), "The server opened a locked world"); }
+                try
+                {
+                    Assert.False(await OpensWorldAsync(keptOut), "The server opened a locked world");
+                    await keptOut.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(30));
+                }
                 finally { if (!keptOut.HasExited) keptOut.Kill(entireProcessTree: true); }
             }
         }
@@ -67,11 +72,14 @@ public class RealServerLockTests
         return Process.Start(start)!;
     }
 
-    private static async Task<bool> SaysAsync(Process process, string text)
+    /// <summary>False when it exits instead. The reason it gives differs between Linux and Windows.</summary>
+    private async Task<bool> OpensWorldAsync(Process process)
     {
         while (await process.StandardOutput.ReadLineAsync().WaitAsync(TimeSpan.FromMinutes(3)) is { } line)
-            if (line.Contains(text)) return true;
-            else if (text != "Done (" && line.Contains("Done (")) return false;
+        {
+            output.WriteLine(line);
+            if (line.Contains("Done (")) return true;
+        }
         return false;
     }
 }
