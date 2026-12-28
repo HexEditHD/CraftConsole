@@ -186,7 +186,7 @@ public class StartDuringRestoreTests : IAsyncLifetime
 
         var ex = await Assert.ThrowsAsync<InvalidOperationException>(
             () => _backups.RestoreAsync(job.Id, archive, _profile.WorkingDirectory));
-        Assert.Contains("Only part of the backup was restored", ex.Message);
+        Assert.Contains("Only part of the backup may be in place", ex.Message);
         Directory.Delete(Path.Combine(World, last));
         return (job, archive);
     }

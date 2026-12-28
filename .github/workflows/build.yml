@@ -58,6 +58,41 @@ jobs:
           path: TestResults/
           if-no-files-found: ignore
 
+  # A restore relies on taking the same lock Minecraft does, which behaves differently on
+  # Windows. Separate from the build so that a download problem doesn't look like a broken one.
+  real-server:
+    name: Real server lock (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Download the Minecraft 1.21.1 server
+        shell: pwsh
+        run: |
+          $manifest = Invoke-RestMethod https://piston-meta.mojang.com/mc/game/version_manifest_v2.json
+          $version = $manifest.versions | Where-Object id -eq '1.21.1'
+          $server = (Invoke-RestMethod $version.url).downloads.server
+          $jar = Join-Path $env:RUNNER_TEMP 'minecraft-server.jar'
+          Invoke-WebRequest $server.url -OutFile $jar
+          if ((Get-FileHash $jar -Algorithm SHA1).Hash -ne $server.sha1) { throw 'Checksum mismatch' }
+          "CRAFTCONSOLE_REAL_SERVER_JAR=$jar" >> $env:GITHUB_ENV
+
+      - name: Test
+        run: dotnet test tests/CraftConsole.Tests -c Release --filter "FullyQualifiedName~RealServerLock" --logger "console;verbosity=normal"
+
   package:
     name: Verify packaging
     runs-on: ubuntu-latest
