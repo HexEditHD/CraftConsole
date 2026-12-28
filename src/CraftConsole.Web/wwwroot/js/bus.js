@@ -1,4 +1,6 @@
 // Client event bus + the Server-Sent-Events connection.
+import { api } from './api.js';
+
 const target = new EventTarget();
 
 export function emit(type, detail) {
@@ -29,6 +31,11 @@ export function connectSse() {
   }
 
   es.onopen = () => emit('sse', { connected: true });
-  es.onerror = () => emit('sse', { connected: false }); // EventSource auto-reconnects
+  es.onerror = () => {
+    emit('sse', { connected: false });
+    // It reconnects by itself unless it was refused. If that's because the session ended,
+    // this request is refused too, which brings up the sign-in page.
+    if (es.readyState === EventSource.CLOSED) api.get('/api/auth/me').catch(() => {});
+  };
   return es;
 }

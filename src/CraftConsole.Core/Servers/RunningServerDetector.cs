@@ -162,7 +162,7 @@ public sealed partial class RunningServerDetector(Func<IEnumerable<JavaProcess>>
         => jarName.Contains("neoforge", StringComparison.OrdinalIgnoreCase) ? "" : VersionNumber().Match(jarName).Value;
 
     /// <summary>Resolves links in every component: the kernel reports real paths, profiles hold whatever was typed.</summary>
-    private static string RealPath(string path)
+    public static string RealPath(string path)
     {
         var full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
         try

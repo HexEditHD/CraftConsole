@@ -33,19 +33,23 @@ public static class ServerEventParser
         RegexOptions.Compiled | RegexOptions.IgnoreCase);
     private static readonly Regex Overloaded  = new(@"^Can't keep up! Is the server overloaded\? Running (?<ms>[\d.,]+)ms", RegexOptions.Compiled);
 
+    // The bracketed groups a line starts with. Forge and NeoForge have more of them than
+    // ConsoleOutputParser knows. Only at the start: what follows can be a player's chat, and
+    // looking for the last "]: " let them write "x]: Alice joined the game".
+    private static readonly Regex LinePrefix = new(@"^[\d:.,TZ -]*(?:\[[^\]]*\]+\s*)+:\s", RegexOptions.Compiled);
+
+    private static readonly Regex WorldSaved = new(@"^(?:System chat: )?Saved the (?:game|world)", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+
+    /// <summary>What was logged, without the time, thread and logger in front.</summary>
+    private static string MessageOf(ConsoleEntry entry)
+        => (entry.Level == ConsoleEntryLevel.Unknown ? LinePrefix.Replace(entry.Message, "") : entry.Message).Trim();
+
+    /// <summary>The server confirming a save, as opposed to a player saying so in chat.</summary>
+    public static bool IsWorldSaved(ConsoleEntry entry) => WorldSaved.IsMatch(MessageOf(entry));
+
     public static ServerEvent? TryParse(ConsoleEntry entry)
     {
-        var msg = entry.Message.Trim();
-
-        // If ConsoleOutputParser couldn't extract the message (Unknown level = full raw line
-        // stored as Message), pull the message out manually from after the last ']: '.
-        // This handles Forge, Fabric, and any other server that adds extra bracket groups.
-        if (entry.Level == ConsoleEntryLevel.Unknown)
-        {
-            var idx = msg.LastIndexOf("]: ");
-            if (idx >= 0)
-                msg = msg[(idx + 3)..].Trim();
-        }
+        var msg = MessageOf(entry);
 
         if (PlayerLogin.Match(msg) is { Success: true } login)
         {

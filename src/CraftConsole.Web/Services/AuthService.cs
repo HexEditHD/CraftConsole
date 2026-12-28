@@ -312,6 +312,16 @@ public sealed class AuthService
     /// </summary>
     public SessionInfo? TryValidateSession(string? token)
     {
+        if (PeekSession(token) is not { } info) return null;
+        // Sliding expiry. Only if it's still there: signing out meanwhile must not be undone.
+        if (_sessions.TryGetValue(token!, out var session))
+            _sessions.TryUpdate(token!, session with { Expiry = DateTimeOffset.UtcNow.Add(SessionLifetime) }, session);
+        return info;
+    }
+
+    /// <summary>The same check without extending the session, for a stream that is merely open.</summary>
+    public SessionInfo? PeekSession(string? token)
+    {
         if (string.IsNullOrEmpty(token)) return null;
         if (!_sessions.TryGetValue(token, out var session)) return null;
         if (session.Expiry < DateTimeOffset.UtcNow)
@@ -325,7 +335,6 @@ public sealed class AuthService
             return null;
         }
 
-        _sessions[token] = session with { Expiry = DateTimeOffset.UtcNow.Add(SessionLifetime) }; // sliding expiry
         return new SessionInfo(user.Id, user.Username, user.Role);
     }
 

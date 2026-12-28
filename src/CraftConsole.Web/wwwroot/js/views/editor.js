@@ -103,6 +103,9 @@ export default {
         return;
       }
       for (const node of data.nodes) tree.append(nodeEl(node));
+      if (data.truncated) tree.append(h('div', { class: 'empty', style: { padding: '26px 10px' } },
+        icon('info'),
+        h('div', { class: 'empty-sub' }, 'This folder has too many files to list them all.')));
     }
 
     function nodeEl(node) {

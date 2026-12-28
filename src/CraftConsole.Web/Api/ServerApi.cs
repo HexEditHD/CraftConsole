@@ -336,7 +336,7 @@ public static class ServerApi
         // "serverId" field (added by EventBroker's scoped Publish overload)
         // says which server it is about, or is absent for a genuinely global
         // event. The client filters; there is no per-server SSE endpoint.
-        app.MapGet("/api/events", async (HttpContext ctx, EventBroker broker, ProfilesService profiles, ServerRegistry registry) =>
+        app.MapGet("/api/events", async (HttpContext ctx, EventBroker broker, AuthService auth, ServerRegistry registry) =>
         {
             ctx.Response.Headers.ContentType = "text/event-stream";
             ctx.Response.Headers.CacheControl = "no-cache";
@@ -357,8 +357,14 @@ public static class ServerApi
 
             try
             {
+                var token = ctx.Request.Cookies[AuthApi.CookieName];
                 await foreach (var payload in reader.ReadAllAsync(ctx.RequestAborted))
                 {
+                    // The gate checked this once, when the stream opened, and it can stay open
+                    // for days. Signing out or losing the account or role has to count at once.
+                    if (auth.PeekSession(token) is not { } session) break;
+                    if (session.Role < payload.RequiredRole) continue;
+
                     var sb = new StringBuilder()
                         .Append("event: ").Append(payload.Event).Append('\n')
                         .Append("data: ").Append(payload.Json).Append("\n\n");

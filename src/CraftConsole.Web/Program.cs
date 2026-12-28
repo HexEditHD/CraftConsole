@@ -169,6 +169,13 @@ app.Use(async (ctx, next) =>
     // cache after logout without ever hitting this gate again — block that.
     ctx.Response.Headers.CacheControl = "no-store";
 
+    if (!SameOriginGuard.Allows(ctx.Request))
+    {
+        ctx.Response.StatusCode = StatusCodes.Status403Forbidden;
+        await ctx.Response.WriteAsJsonAsync(new { Message = "This request came from another site, so it was refused." });
+        return;
+    }
+
     if (publicAuthPaths.Contains(ctx.Request.Path.Value ?? ""))
     {
         await next();
