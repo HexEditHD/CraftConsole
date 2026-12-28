@@ -21,7 +21,6 @@ public static class WorkspaceApi
     // rejected by ASP.NET Core before this file's own check ever runs.
     internal const long MaxUploadBytes = 4L * 1024 * 1024 * 1024;
 
-    public record FileNodeDto(string Name, string Path, bool IsDirectory, bool IsEditable, long Size, List<FileNodeDto> Children);
     public record FileContentRequest(string Path, string Content);
     public record UploadResult(string Path, long Size);
 
@@ -189,16 +188,18 @@ public static class WorkspaceApi
     private static object FileTreeSnapshot(ServerSupervisor? sup)
     {
         if (sup is null)
-            return new { Available = false, Reason = ServerScope.NoServerStarted, Root = (string?)null, Nodes = new List<FileNodeDto>() };
+            return new { Available = false, Reason = ServerScope.NoServerStarted, Root = (string?)null, Nodes = new List<FileNode>() };
         if (sup.LocalFileUnavailableReason is { } reason)
-            return new { Available = false, Reason = reason, Root = (string?)null, Nodes = new List<FileNodeDto>() };
+            return new { Available = false, Reason = reason, Root = (string?)null, Nodes = new List<FileNode>() };
 
         var root = sup.ActiveProfile!.WorkingDirectory;
         if (!Directory.Exists(root))
-            return new { Available = true, Reason = (string?)null, Root = root, Nodes = new List<FileNodeDto>() };
+            return new { Available = true, Reason = (string?)null, Root = root, Nodes = new List<FileNode>() };
 
-        var node = BuildNode(root, root);
-        return new { Available = true, Reason = (string?)null, Root = root, Nodes = node?.Children ?? [] };
+        // Every file is listed, not just editable ones: a world or the server jar has to be
+        // visible to be downloaded. Reading and writing check the extension again.
+        var (nodes, truncated) = FileTree.Build(root, name => EditableExtensions.Contains(Path.GetExtension(name)));
+        return new { Available = true, Reason = (string?)null, Root = root, Nodes = nodes, Truncated = truncated };
     }
 
     private static IResult ReadFileContent(ServerSupervisor sup, string path)
@@ -386,51 +387,6 @@ public static class WorkspaceApi
            && !fileName.Contains('/')
            && !fileName.Contains('\\')
            && fileName.IndexOfAny(Path.GetInvalidFileNameChars()) < 0;
-
-    // Every file appears in the tree now, not just editable ones — a world
-    // save or the server jar needs to be visible to be downloaded. The
-    // recursive walk already touches every file to build this tree; keeping
-    // non-editable ones out only shrank the JSON, it never saved a directory
-    // read. IsEditable gates the Edit action client-side; ReadFileContent and
-    // WriteFileContent keep their own EditableExtensions check server-side
-    // regardless of what the tree reports.
-    private static FileNodeDto? BuildNode(string path, string root)
-    {
-        if (File.Exists(path))
-        {
-            return new FileNodeDto(
-                Path.GetFileName(path),
-                Path.GetRelativePath(root, path).Replace('\\', '/'),
-                IsDirectory: false,
-                IsEditable: EditableExtensions.Contains(Path.GetExtension(path)),
-                new FileInfo(path).Length,
-                []);
-        }
-
-        if (!Directory.Exists(path)) return null;
-
-        var children = new List<FileNodeDto>();
-        try
-        {
-            foreach (var file in Directory.GetFiles(path))
-                if (BuildNode(file, root) is { } child) children.Add(child);
-            foreach (var dir in Directory.GetDirectories(path))
-                if (BuildNode(dir, root) is { } child) children.Add(child);
-        }
-        catch { /* access denied — skip subtree */ }
-
-        if (children.Count == 0) return null;
-
-        return new FileNodeDto(
-            Path.GetFileName(path),
-            path == root ? "" : Path.GetRelativePath(root, path).Replace('\\', '/'),
-            IsDirectory: true,
-            IsEditable: false,
-            0,
-            [.. children
-                .OrderByDescending(c => c.IsDirectory)
-                .ThenBy(c => c.Name, StringComparer.OrdinalIgnoreCase)]);
-    }
 
     private static PluginInfo TryReadPluginYaml(string jarPath)
     {

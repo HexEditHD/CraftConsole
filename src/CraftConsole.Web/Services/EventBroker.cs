@@ -11,7 +11,11 @@ namespace CraftConsole.Web.Services;
 /// </summary>
 public sealed class EventBroker
 {
-    public sealed record SsePayload(string Event, string Json);
+    public sealed record SsePayload(string Event, string Json)
+    {
+        /// <summary>Admin for what only an admin may also request: tasks, and setup downloads.</summary>
+        public Role RequiredRole => Event is "tasks" or "setup" ? Role.Admin : Role.Operator;
+    }
 
     private readonly object _lock = new();
     private readonly List<Channel<SsePayload>> _subscribers = [];

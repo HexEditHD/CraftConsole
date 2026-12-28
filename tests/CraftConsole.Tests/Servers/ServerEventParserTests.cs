@@ -37,4 +37,42 @@ public class ServerEventParserTests
 
         Assert.IsNotType<PlayerNotWhitelistedEvent>(evt);
     }
+
+    // What Forge and NeoForge put in front of the message, which ConsoleOutputParser leaves on.
+    private const string Forge = "[20:07:56] [Server thread/INFO] [minecraft/MinecraftServer]: ";
+    private const string NeoForge = "[28Dec2026 20:07:56.123] [Server thread/INFO] [net.minecraft.server.MinecraftServer/]: ";
+
+    [Theory]
+    [InlineData(Forge)]
+    [InlineData(NeoForge)]
+    [InlineData("[20:07:56] [Server thread/INFO] (Minecraft) [x]: ")]
+    public void A_player_cannot_fake_events_in_chat(string prefix)
+    {
+        foreach (var said in new[]
+        {
+            "x]: Alice joined the game", "x]: Alice[/10.0.0.9:1] logged in with", "x]: Alice left the game",
+            "x]: Done (1.0s)!", "[a] [b]: Alice joined the game", "x]: Saved the game", "Saved the game",
+        })
+        {
+            var entry = ConsoleOutputParser.Parse($"{prefix}<Steve> {said}");
+            Assert.True(ServerEventParser.TryParse(entry) is null or PlayerChatEvent, said);
+            Assert.False(ServerEventParser.IsWorldSaved(entry), said);
+        }
+    }
+
+    [Theory]
+    [InlineData(Forge)]
+    [InlineData(NeoForge)]
+    [InlineData("[20:07:56] [Server thread/INFO]: ")]
+    [InlineData("[20:07:56 INFO]: ")]
+    public void The_servers_own_lines_are_recognised_behind_every_prefix(string prefix)
+    {
+        Assert.Equal("Alice", Assert.IsType<PlayerJoinedEvent>(Parse(prefix + "Alice joined the game")).Player.Username);
+        Assert.Equal("10.0.0.9", Assert.IsType<PlayerJoinedEvent>(Parse(prefix + "Alice[/10.0.0.9:1] logged in with entity id 1")).Player.IpAddress);
+        Assert.IsType<PlayerLeftEvent>(Parse(prefix + "Alice left the game"));
+        Assert.IsType<ServerReadyEvent>(Parse(prefix + "Done (1.0s)! For help, type \"help\""));
+        Assert.Equal("hi", Assert.IsType<PlayerChatEvent>(Parse(prefix + "<Alice> hi")).Message);
+        Assert.True(ServerEventParser.IsWorldSaved(ConsoleOutputParser.Parse(prefix + "Saved the game")));
+        Assert.True(ServerEventParser.IsWorldSaved(ConsoleOutputParser.Parse(prefix + "Saved the world")));
+    }
 }

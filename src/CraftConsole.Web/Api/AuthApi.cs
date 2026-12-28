@@ -28,6 +28,13 @@ public static class AuthApi
                     new { Message = "Initial setup must be completed from this machine." },
                     statusCode: StatusCodes.Status403Forbidden);
 
+            // The address alone doesn't prove it's the owner: a website can point its own name
+            // at this machine and have the owner's browser send this.
+            if (!IsLocalName(ctx.Request.Host.Host))
+                return Results.Json(
+                    new { Message = "Open the panel at localhost or 127.0.0.1 to set it up." },
+                    statusCode: StatusCodes.Status403Forbidden);
+
             if (string.IsNullOrWhiteSpace(req.Password) || req.Password.Length < 8)
                 return Results.BadRequest(new { Message = "Password must be at least 8 characters." });
 
@@ -85,6 +92,10 @@ public static class AuthApi
             return Results.NoContent();
         }).RequireRole(Role.Operator);
     }
+
+    private static bool IsLocalName(string host)
+        => host.Equals("localhost", StringComparison.OrdinalIgnoreCase)
+            || (IPAddress.TryParse(host, out var ip) && IPAddress.IsLoopback(ip));
 
     private static void IssueSessionCookie(HttpContext ctx, AuthService auth, Guid userId)
     {

@@ -205,7 +205,9 @@ the Settings upload read-only (so it can't be silently overridden by a restart):
 ```
 
 To go back to plain HTTP — e.g. behind a reverse proxy that already terminates TLS — pass
-`--http` or set `CRAFTCONSOLE_HTTPS=0`.
+`--http` or set `CRAFTCONSOLE_HTTPS=0`. The panel refuses changes that come from another site, so
+the proxy has to pass on the original `Host` header (or send `X-Forwarded-Host`). Create the first
+password at `localhost` on the machine itself, not through the proxy.
 
 ## Reaching it from another machine
 

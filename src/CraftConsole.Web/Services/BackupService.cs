@@ -1,5 +1,6 @@
 using System.IO.Compression;
 using CraftConsole.Core.Models;
+using CraftConsole.Core.Process;
 using CraftConsole.Infrastructure.Config;
 using System.Text.RegularExpressions;
 
@@ -194,10 +195,7 @@ public sealed partial class BackupService
             paused = true;
 
             // Registered before the command is sent so a fast reply can't be missed.
-            var saved = supervisor.WaitForConsoleAsync(
-                e => e.Message.Contains("Saved the game", StringComparison.OrdinalIgnoreCase)
-                    || e.Message.Contains("Saved the world", StringComparison.OrdinalIgnoreCase), // up to 1.12
-                SaveTimeout);
+            var saved = supervisor.WaitForConsoleAsync(ServerEventParser.IsWorldSaved, SaveTimeout);
             var canFlush = CanFlush(supervisor.MinecraftVersion);
             await supervisor.SendCommandAsync(canFlush ? "save-all flush" : "save-all");
             if (!await saved)
