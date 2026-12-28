@@ -91,7 +91,7 @@ jobs:
           "CRAFTCONSOLE_REAL_SERVER_JAR=$jar" >> $env:GITHUB_ENV
 
       - name: Test
-        run: dotnet test tests/CraftConsole.Tests -c Release --filter "FullyQualifiedName~RealServerLock" --logger "console;verbosity=normal"
+        run: dotnet test tests/CraftConsole.Tests -c Release --filter "FullyQualifiedName~RealServerLock" --logger "console;verbosity=detailed"
 
   package:
     name: Verify packaging

@@ -54,6 +54,11 @@ public class RealServerLockTests(ITestOutputHelper output)
                 }
                 finally { if (!keptOut.HasExited) keptOut.Kill(entireProcessTree: true); }
             }
+
+            // So it was the lock that kept it out, and nothing is left of it afterwards.
+            using var again = Start(folder);
+            try { Assert.True(await OpensWorldAsync(again), "The server did not start once the lock was gone"); }
+            finally { again.Kill(entireProcessTree: true); await again.WaitForExitAsync(); }
         }
         finally
         {
