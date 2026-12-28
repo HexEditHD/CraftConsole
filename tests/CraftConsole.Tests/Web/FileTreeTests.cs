@@ -93,10 +93,14 @@ public sealed class FileTreeTests : IDisposable
         Assert.Equal(5, Paths(few).Count());
 
         File_(string.Concat(Enumerable.Repeat("d/", 60)) + "deep.yml");
-        File_(string.Concat(Enumerable.Repeat("e/", FileTree.MaxDepth - 1)) + "ok.yml");
+        // On both sides of it, whichever is read first: only the deep folder is cut short.
+        File_(string.Concat(Enumerable.Repeat("c/", FileTree.MaxDepth - 1)) + "ok1.yml");
+        File_(string.Concat(Enumerable.Repeat("e/", FileTree.MaxDepth - 1)) + "ok2.yml");
         var (deep, cut) = Build();
         Assert.True(cut);
-        Assert.Contains(Paths(deep), p => p.EndsWith("ok.yml"));
+        Assert.Contains(Paths(deep), p => p.EndsWith("ok1.yml"));
+        Assert.Contains(Paths(deep), p => p.EndsWith("ok2.yml"));
+        Assert.DoesNotContain(Paths(deep), p => p.EndsWith("deep.yml"));
         JsonSerializer.Serialize(new { Nodes = deep }, Json.Options); // has its own depth limit
     }
 }

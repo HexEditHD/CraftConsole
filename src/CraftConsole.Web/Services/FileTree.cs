@@ -25,7 +25,7 @@ internal static class FileTree
         var entries = 0;
         var truncated = false;
 
-        while (!truncated)
+        while (entries <= maxEntries)
         {
             if (!folders.TryDequeue(out var current))
             {
