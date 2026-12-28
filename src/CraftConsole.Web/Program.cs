@@ -272,8 +272,10 @@ if (app.Environment.IsDevelopment())
 // *new* service from it does not.
 var serverRegistry = app.Services.GetRequiredService<ServerRegistry>();
 var eventBroker = app.Services.GetRequiredService<EventBroker>();
+var backupService = app.Services.GetRequiredService<BackupService>();
 app.Lifetime.ApplicationStopping.Register(() =>
 {
+    backupService.CancelRestores();
     serverRegistry.DisposeAllAsync().GetAwaiter().GetResult();
     // Last, so an open tab still sees its servers stop.
     eventBroker.Close();

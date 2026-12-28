@@ -547,7 +547,7 @@ public class BackupServiceTests : IDisposable
         var target = Path.Combine(_root, "extract-here");
 
         var ex = Assert.Throws<InvalidOperationException>(
-            () => BackupService.ExtractArchive(malicious, target));
+            () => new WorldRestore(malicious, target, new RestoreLeftovers(DataDir, NullLogger.Instance)));
 
         Assert.Contains("outside the target directory", ex.Message);
         Assert.False(File.Exists(Path.Combine(_root, "pwned.txt")));

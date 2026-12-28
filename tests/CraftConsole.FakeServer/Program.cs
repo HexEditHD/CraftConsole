@@ -18,6 +18,7 @@
 // CRAFTCONSOLE_FAKE_STOP_MS makes "stop" take that long, like saving a large world.
 // CRAFTCONSOLE_FAKE_LOG=1 also writes logs/latest.log, kept open like log4j does,
 // and shuts down cleanly on SIGTERM as a real server does.
+// CRAFTCONSOLE_FAKE_LOCK=1 locks world/session.lock like Minecraft 1.16+, or exits if it can't.
 
 using System.Globalization;
 
@@ -78,6 +79,24 @@ if (mode == "crash")
     Console.Error.WriteLine("java.lang.OutOfMemoryError: Java heap space");
     return 1;
 }
+
+FileStream? sessionLock = null;
+if (Environment.GetEnvironmentVariable("CRAFTCONSOLE_FAKE_LOCK") == "1")
+{
+    Directory.CreateDirectory("world");
+    try
+    {
+        sessionLock = new FileStream(Path.Combine("world", "session.lock"),
+            FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.ReadWrite | FileShare.Delete);
+        if (!OperatingSystem.IsMacOS()) sessionLock.Lock(0, long.MaxValue);
+    }
+    catch (IOException)
+    {
+        Log("ERROR", "session.lock: already locked (possibly by other Minecraft instance?)");
+        return 1;
+    }
+}
+using var heldLock = sessionLock;
 
 await Task.Delay(bootMs);
 

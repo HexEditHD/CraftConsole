@@ -19,8 +19,11 @@ public sealed partial class BackupService
     private readonly FolderReservations _folders;
     private readonly UnfinishedRestores _unfinished;
 
-    /// <summary>How often a restore looks for a server started behind its back.</summary>
-    internal TimeSpan RunningCheckInterval { get; set; } = TimeSpan.FromSeconds(1);
+    private readonly RestoreLeftovers _leftovers;
+    private readonly CancellationTokenSource _closing = new();
+
+    /// <summary>How long a server that was kept out of a locked world may take to exit.</summary>
+    internal TimeSpan KeptOutServerGrace { get; set; } = TimeSpan.FromSeconds(30);
 
     private readonly object _lock = new();
     private List<BackupJob>? _jobs;
@@ -45,6 +48,8 @@ public sealed partial class BackupService
         _folders = registry?.Folders ?? new FolderReservations();
         _unfinished = registry?.UnfinishedRestores ?? new UnfinishedRestores(settings.AppDataPath);
         _store = new JsonFileStore<List<BackupJob>>(settings.AppDataPath, "backups.json");
+        _leftovers = new RestoreLeftovers(settings.AppDataPath, log);
+        _leftovers.DeleteOld();
     }
 
     private async Task<List<BackupJob>> JobsAsync()
@@ -320,42 +325,44 @@ public sealed partial class BackupService
         if (string.IsNullOrWhiteSpace(targetDirectory))
             throw new InvalidOperationException("A target directory is required.");
 
-        List<string> written;
-        try { written = FoldersWritten(archivePath, targetDirectory); }
+        WorldRestore restore;
+        try { restore = new WorldRestore(archivePath, targetDirectory, _leftovers); }
         catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException)
         {
             throw new InvalidOperationException($"Archive \"{archiveFileName}\" can't be read: {ex.Message}", ex);
         }
 
+        using var opened = restore;
         // Reserved first and checked second; a start does the same, so they can't miss each other.
-        using var folder = _folders.Reserve(FolderUse.Restore, written);
-        if (RunningServerIn(written) is { } running)
+        using var folder = _folders.Reserve(FolderUse.Restore, restore.Written);
+        if (RunningServerIn(restore.Written) is { } running)
             throw new InvalidOperationException(
                 $"Stop \"{running}\" before restoring here — restoring over a running world would corrupt it.");
+        // Let go of before the folder is, or a server waiting for the folder would find its world locked.
+        using var working = restore;
+        restore.LockWorlds();
 
         _broker.Publish("backup-restore", new { job.Id, job.Name, Phase = "running", Archive = archiveFileName });
         var begun = false;
-        var sinceCheck = System.Diagnostics.Stopwatch.StartNew();
         try
         {
-            await Task.Run(() =>
+            await Task.Run(async () =>
             {
-                ExtractArchive(archivePath, targetDirectory, beforeFile: () =>
-                {
-                    if (!begun)
-                    {
-                        _unfinished.Begin(job.Name, archiveFileName, written);
-                        begun = true;
-                    }
-                    else if (sinceCheck.Elapsed >= RunningCheckInterval)
-                    {
-                        ThrowIfServerStarted(written);
-                        sinceCheck.Restart();
-                    }
-                });
-                ThrowIfServerStarted(written);
+                await restore.UnpackAsync(_closing.Token);
+
+                if (await ServerThatStayedAsync(restore.Written) is { } early)
+                    throw new InvalidOperationException($"\"{early}\" was started outside the panel. Stop it and try again.");
+                restore.LockWorlds(includeNew: true);
+
+                _unfinished.Begin(job.Name, archiveFileName, restore.Written);
+                begun = true;
+                restore.MoveIntoPlace();
+
+                if (await ServerThatStayedAsync(restore.Written) is { } late)
+                    throw new InvalidOperationException(
+                        $"\"{late}\" was started outside the panel while its files were being replaced, which damages the world. Stop it first.");
             });
-            _unfinished.Complete(written);
+            _unfinished.Complete(restore.Written);
             _broker.Publish("backup-restore",
                 new { job.Id, job.Name, Phase = "done", Archive = archiveFileName, Target = targetDirectory });
         }
@@ -364,8 +371,11 @@ public sealed partial class BackupService
             _log.LogError(ex, "Restore of {Archive} failed", archiveFileName);
             var message = PathPermissions.IsPermissionDenied(ex)
                 ? PathPermissions.Explain(targetDirectory, PlatformPaths.DefaultServerRoot())
+                : ex is OperationCanceledException ? "Restore stopped because the panel is closing."
                 : $"Restore failed: {ex.Message}";
-            if (begun) message += " Only part of the backup was restored, so restore it again before starting the server.";
+            message += begun
+                ? " Only part of the backup may be in place, so restore it again before starting the server."
+                : " Nothing was replaced.";
             _broker.Publish("backup-restore",
                 new { job.Id, job.Name, Phase = "error", Archive = archiveFileName, Message = message });
             throw new InvalidOperationException(message, ex);
@@ -373,28 +383,27 @@ public sealed partial class BackupService
     }
 
     /// <summary>
-    /// What the archive writes to: "world" in the target rather than the target itself, which
-    /// can be a folder that holds other servers too.
+    /// Stops any restore that is still unpacking. One already moving files into place is left
+    /// to finish: that is quick, and stopping it is what would damage the world.
     /// </summary>
-    private static List<string> FoldersWritten(string archivePath, string targetDirectory)
-    {
-        using var archive = ZipFile.OpenRead(archivePath);
-        return [.. archive.Entries
-            .Select(e => e.FullName.Split('/', '\\')[0])
-            .Distinct()
-            .Select(name => Path.Combine(targetDirectory, name))
-            .DefaultIfEmpty(targetDirectory)];
-    }
+    public void CancelRestores() => _closing.Cancel();
 
     private string? RunningServerIn(IEnumerable<string> folders)
         => _registry is null ? null : folders.Select(_registry.RunningServerUsing).FirstOrDefault(name => name is not null);
 
-    /// <summary>The reservation keeps the panel's own servers out, but not one started by hand.</summary>
-    private void ThrowIfServerStarted(IEnumerable<string> folders)
+    /// <summary>
+    /// A server started by hand during the restore. One that finds the world locked is there
+    /// for a few seconds and then exits without having touched it, so give it time to go.
+    /// </summary>
+    private async Task<string?> ServerThatStayedAsync(IReadOnlyList<string> folders)
     {
-        if (RunningServerIn(folders) is { } name)
-            throw new InvalidOperationException(
-                $"\"{name}\" was started outside the panel while its files were being replaced, which damages the world. Stop it first.");
+        var waited = System.Diagnostics.Stopwatch.StartNew();
+        while (RunningServerIn(folders) is { } name)
+        {
+            if (waited.Elapsed >= KeptOutServerGrace) return name;
+            await Task.Delay(TimeSpan.FromMilliseconds(500), _closing.Token);
+        }
+        return null;
     }
 
     /// <summary>
@@ -403,7 +412,7 @@ public sealed partial class BackupService
     /// ExtractToDirectory guards this in modern .NET, but the check is done
     /// here too because this method writes wherever the operator points it.
     /// </summary>
-    internal static void ExtractArchive(string archivePath, string targetDirectory, Action? beforeFile = null)
+    internal static void ExtractArchive(string archivePath, string targetDirectory)
     {
         Directory.CreateDirectory(targetDirectory);
         var targetRoot = Path.GetFullPath(targetDirectory);
@@ -423,7 +432,6 @@ public sealed partial class BackupService
                 throw new InvalidOperationException(
                     $"Archive entry \"{entry.FullName}\" would be written outside the target directory.");
 
-            beforeFile?.Invoke();
             Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
             entry.ExtractToFile(destination, overwrite: true);
         }

@@ -42,6 +42,9 @@ plugins, mods, backups and scheduled tasks, all from one password-protected pane
 - **Safe live backups** — a backup of a running server pauses world saving (`save-off`,
   `save-all flush`, `save-on`), is written as a `.partial` file and renamed on success, skips
   files the OS has locked (reported in the result), and can keep only the newest N archives.
+- **Safe restores** — a restore unpacks the whole archive before it replaces anything, so an
+  interrupted one leaves the world as it was. It needs free space for a second copy of the
+  world while it runs, and keeps servers from Minecraft 1.16 on from opening the world.
 - **Server-aware tasks** — each task targets one server, with a This server / All servers
   filter, per-weekday daily schedules, a restart warning countdown (`say` messages before the
   restart), and a `{player}` placeholder for player-join tasks.
